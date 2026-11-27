@@ -58,7 +58,6 @@ Tasks sent to the [REST API](rest-api.md) pick a source and a sink by name, with
 | `kafka` | A Kafka topic, with `pw.io.kafka.read` | yes |
 | `python_connector` | A Pathway Python connector class from an importable module | yes |
 | `parquet` | A Parquet file, read **once** (not streamed) | no |
-| `csv` | CSV files, with `pw.io.csv.read` | no |
 
 Settings shared by all sources:
 
@@ -67,7 +66,7 @@ Settings shared by all sources:
 | `data_type` | `"native"` (default): one value per column. `"compact"`: [compact messages](compact-data.md), several measurements per message. |
 | `schema` | The columns and their types, e.g. `{"timestamp": "int", "unit_id": "str"}`. Types: `"int"`, `"float"`, `"str"`, `"bool"`, `"bytes"`. Required for native JSON data. |
 | `timeout` | Compact data only: how many seconds [schema discovery](compact-data.md#schema-discovery) waits for the first valid message (default `20`). |
-| `mode` | `jsonlines` and `csv` only: `"streaming"` (default, keeps watching for new data) or `"static"` (reads once). |
+| `mode` | `jsonlines` only: `"streaming"` (default, keeps watching for new data) or `"static"` (reads once). |
 | `connector_params` | Settings passed to the Pathway reader as they are. If left out, every other setting (apart from those above) is passed instead. |
 
 Source-specific settings:
@@ -77,15 +76,11 @@ Source-specific settings:
 - **`python_connector`:** `module` and `class_name` of a `pw.io.python.ConnectorSubject`; other settings are passed to the class.
 - **`parquet`:** `path`.
 
-!!! warning "Known limitations"
-    - **`csv`:** the `schema` setting isn't passed to Pathway, which requires one, so CSV tasks fail when they start. Use `jsonlines`, or a [custom source](custom-code.md#sources), until this is fixed.
-
 ### Sinks
 
 | `type` | Writes with | Typical settings |
 |---|---|---|
 | `jsonlines` | `pw.io.jsonlines.write` | `filename` |
-| `csv` | `pw.io.csv.write` | `filename` |
 | `kafka` | `pw.io.kafka.write` | `rdkafka_settings`, `topic_name`, `format` |
 | `mqtt` | `pw.io.mqtt.write` | `uri`, `topic` (a unique `client_id` is added automatically) |
 | `postgres` | `pw.io.postgres.write` | `postgres_settings`, `table_name` |
