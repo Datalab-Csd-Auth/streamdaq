@@ -83,7 +83,8 @@ class Task:
             )
 
         self.add_instant_checks(*instant_checks)
-        self.add_window_checks(*window_checks)
+        if window_checks:
+            self.add_window_checks(*window_checks, window=window)
 
         return self
 

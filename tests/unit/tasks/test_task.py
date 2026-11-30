@@ -125,6 +125,31 @@ class TestWindowGroupBy:
         assert "a_grouping_col" not in window_table.column_names()
 
 
+class TestAddChecks:
+    def test_instant_checks_only(self):
+        from streamdaq.checks.instant.any_column.in_range import InRange
+
+        check = InRange(name="ic", column="value", low=0, high=10)
+        task = _task().add_checks(check)
+
+        assert task.instant_checks == [check]
+        assert task.window_checks == []
+        assert task.window is None
+
+    def test_instant_and_window_checks(self):
+        from streamdaq.checks.instant.any_column.in_range import InRange
+        from streamdaq.measures.any_column.count import Count
+
+        instant_check = InRange(name="ic", column="value", low=0, high=10)
+        window_check = WindowDataQualityCheck("wc", Count(column="value"))
+        window = pw.temporal.tumbling(duration=1000)
+        task = _task().add_checks(instant_check, window_check, window=window)
+
+        assert task.instant_checks == [instant_check]
+        assert task.window_checks == [window_check]
+        assert task.window is window
+
+
 class TestResumeFromWatermark:
     """A resume watermark filters instant rows and shifts the window origin."""
 
