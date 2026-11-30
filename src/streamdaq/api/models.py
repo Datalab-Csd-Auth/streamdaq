@@ -187,6 +187,11 @@ class TaskConfig(BaseModel):
         True,
         description="Whether to include streamdaq metadata (JSON) in each result row",
     )
+    append_only_input: bool = Field(
+        True,
+        description="Whether the input only ever adds rows. Set to false for inputs that "
+        "update or delete rows.",
+    )
     wait_for_late: int | None = Field(
         None,
         description="Number of time units to wait for late data before finalizing a window "

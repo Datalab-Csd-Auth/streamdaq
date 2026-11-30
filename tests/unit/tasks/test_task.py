@@ -6,6 +6,7 @@ import dill
 import pandas as pd
 import pathway as pw
 import pytest
+from pathway.internals.parse_graph import G
 
 from streamdaq.checks.window.base import WindowDataQualityCheck
 from streamdaq.measures.registry import MEASURE_REGISTRY
@@ -38,6 +39,17 @@ def _resume_input() -> pw.Table:
     # event times span pre- and post-watermark windows
     frame = pd.DataFrame({"time": [100, 1100, 2100, 3100], "value": [1, 2, 3, 4]})
     return pw.debug.table_from_pandas(frame)
+
+
+def _input_with_deletion() -> pw.Table:
+    return pw.debug.table_from_markdown(
+        """
+          | value | __time__ | __diff__
+        1 | 5     | 2        | 1
+        2 | 7     | 2        | 1
+        1 | 5     | 4        | -1
+        """
+    )
 
 
 def _grouped_input() -> pw.Table:
@@ -173,6 +185,39 @@ class TestResumeFromWatermark:
         starts = sorted(pw.debug.table_to_pandas(window_table)["window_start"].tolist())
 
         assert starts == [0, 1000, 2000, 3000]  # every window is emitted
+
+
+class TestAppendOnlyInput:
+    @pytest.fixture(autouse=True)
+    def clear_graph(self):
+        # pw.run executes every output in the global graph, including earlier tests' ones
+        G.clear()
+        yield
+        G.clear()
+
+    def _run(self, **task_kwargs) -> list[tuple[int, bool]]:
+        from streamdaq.checks.instant.any_column.in_range import InRange
+
+        rows = []
+
+        def output(table):
+            pw.io.subscribe(
+                table,
+                lambda key, row, time, is_addition: rows.append((row["value"], is_addition)),
+            )
+
+        task = Task(input=_input_with_deletion, output=output, **task_kwargs)
+        task.add_instant_checks(InRange(name="ic", column="value", low=0, high=10))
+        task._pw_task_worker_function()
+        return rows
+
+    def test_input_is_append_only_by_default(self):
+        with pytest.raises(ValueError, match="Expected table to be append-only"):
+            self._run()
+
+    def test_input_with_deletions_runs_when_disabled(self):
+        rows = self._run(append_only_input=False)
+        assert sorted(rows) == [(5, False), (5, True), (7, True)]
 
 
 class TestTaskGracefullyKill:
