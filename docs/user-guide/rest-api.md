@@ -116,6 +116,7 @@ curl -X POST http://127.0.0.1:8080/api/v1/bulk_create \
 | `window_checks_config` | one of these two | [Window checks](window-checks.md) and their window. |
 | `wait_for_late` | no | How long to wait for [late data](window-checks.md#late-data), in time-column units. |
 | `include_streamdaq_metadata` | no | Add `_streamdaq_metadata` to results (default `true`). |
+| `append_only_input` | no | The input only adds rows (default `true`). Set to `false` if it updates or deletes rows. |
 
 ### Instant check
 

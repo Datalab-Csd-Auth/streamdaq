@@ -198,6 +198,14 @@ class TestTaskConfigStartabilityValidation:
         config = TaskConfig(**self._config_kwargs(wait_for_late=5))
         assert config.wait_for_late == 5
 
+    def test_append_only_input_defaults_to_true(self):
+        config = TaskConfig(**self._config_kwargs())
+        assert config.task_kwargs["append_only_input"] is True
+
+    def test_append_only_input_can_be_disabled(self):
+        config = TaskConfig(**self._config_kwargs(append_only_input=False))
+        assert config.task_kwargs["append_only_input"] is False
+
     @pytest.mark.parametrize(
         "override, expected_error",
         [

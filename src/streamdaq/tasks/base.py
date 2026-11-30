@@ -44,6 +44,7 @@ class Task:
     wait_for_late: int | None = None
     include_window_bounds: bool = True
     include_streamdaq_metadata: bool = True
+    append_only_input: bool = True
     input_kwargs: dict[str, Any] = field(default_factory=lambda: {})
     output_kwargs: dict[str, Any] = field(default_factory=lambda: {})
     inactivity_detection_params: dict[str, Any] | None = None
@@ -105,6 +106,9 @@ class Task:
             self._resume_window_watermark = watermark_store.read_window_watermark()
 
         table: pw.Table = self.input(**self.input_kwargs)
+        if self.append_only_input:
+            # Without it, Pathway keeps state for retractions that never come, so memory grows
+            table = table.assert_append_only()
         inactivity_table = self.__set_up_inactivity_detection(table)
 
         instant_table, window_table = self.__construct_pw_dag(table)

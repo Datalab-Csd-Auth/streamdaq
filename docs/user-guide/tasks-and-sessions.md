@@ -57,6 +57,7 @@ if __name__ == "__main__":
 | `wait_for_late` | `None` | How long to keep a window open for late events. See [Window Checks](window-checks.md#late-data). |
 | `include_window_bounds` | `True` | Adds `window_start` and `window_end` to every window result. |
 | `include_streamdaq_metadata` | `True` | Adds a `_streamdaq_metadata` column, e.g. `{"task_name": "readings", "task_version": 1}`. |
+| `append_only_input` | `True` | Declares that the input only adds rows, which keeps memory flat. Set to `False` if the input updates or deletes rows; otherwise the task stops with an error when it does. |
 
 Checks are added with:
 
