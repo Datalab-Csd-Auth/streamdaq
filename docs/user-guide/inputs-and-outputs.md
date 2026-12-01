@@ -66,6 +66,7 @@ Settings shared by all sources:
 |---|---|
 | `data_type` | `"native"` (default): one value per column. `"compact"`: [compact messages](compact-data.md), several measurements per message. |
 | `schema` | The columns and their types, e.g. `{"timestamp": "int", "unit_id": "str"}`. Types: `"int"`, `"float"`, `"str"`, `"bool"`, `"bytes"`. Required for native JSON data. |
+| `timeout` | Compact data only: how many seconds [schema discovery](compact-data.md#schema-discovery) waits for the first valid message (default `20`). |
 | `mode` | `jsonlines` and `csv` only: `"streaming"` (default, keeps watching for new data) or `"static"` (reads once). |
 | `connector_params` | Settings passed to the Pathway reader as they are. If left out, every other setting (apart from those above) is passed instead. |
 

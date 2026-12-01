@@ -14,7 +14,7 @@ class BaseSource:
 
     source_type: ClassVar[str] = ""
     supports_compact: ClassVar[bool] = True
-    reserved_param_keys: ClassVar[tuple[str, ...]] = ("data_type", "schema")
+    reserved_param_keys: ClassVar[tuple[str, ...]] = ("data_type", "schema", "timeout")
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -24,6 +24,7 @@ class BaseSource:
     def __init__(self, params: dict) -> None:
         self.data_type = params.get("data_type", DataFormat.NATIVE)
         self.schema_params = params.get("schema", {})
+        self.timeout: int | None = params.get("timeout")
         self.connector_params = split_connector_params(params, self.reserved_param_keys)
         self.files_path: str | None = None
 
@@ -58,12 +59,14 @@ class BaseSource:
                 for column, dtype_str in self.schema_params.items()
             )
         else:
+            # Unset, the sniffer's own default applies
+            timeout = {"timeout_seconds": self.timeout} if self.timeout is not None else {}
             native_evb_schema = discover_native_evb_schema(
                 get_table_function=Lambda(
                     lambda: self.read_raw(schema=EVBSchema, data_format=data_format)
                 ),
-                timeout_seconds=20,
                 files_path=self.files_path,
+                **timeout,
             )
 
         raw_table = self.read_raw(schema=EVBSchema, data_format=data_format)

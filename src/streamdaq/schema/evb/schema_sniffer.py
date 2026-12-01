@@ -58,7 +58,7 @@ def _evb_native_schema_sniff_worker(
 def discover_native_evb_schema(
     *,
     get_table_function: Callable[[], pw.Table],
-    timeout_seconds: int = 10,
+    timeout_seconds: int = 20,
     graceful_wait_seconds: int = 3,
     files_path: str | None = None,
 ) -> tuple[tuple[str, type]]:

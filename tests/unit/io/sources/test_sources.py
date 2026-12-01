@@ -39,6 +39,19 @@ class TestParamSplitting:
         assert (source.module, source.class_name) == ("pkg.mod", "Subject")
         assert source.connector_params == {"arg": 1}
 
+    def test_timeout_is_reserved(self):
+        assert MqttSource({"uri": "mqtt://b/t"}).timeout is None
+        source = MqttSource({"timeout": 60, "uri": "mqtt://b/t"})
+        assert source.timeout == 60
+        assert source.connector_params == {"uri": "mqtt://b/t"}
+
+    def test_python_connector_reserves_timeout(self):
+        source = PythonConnectorSource(
+            {"module": "pkg.mod", "class_name": "Subject", "timeout": 60, "arg": 1}
+        )
+        assert source.timeout == 60
+        assert source.connector_params == {"arg": 1}
+
 
 class TestMqttSource:
     def test_native_call_injects_unique_client_id_and_json_format(self):
@@ -48,6 +61,26 @@ class TestMqttSource:
             call = mock_read.call_args.kwargs
             assert "client_id=streamdaq_reader_" in call["uri"]
             assert call["format"] == "json"
+
+    def test_compact_schema_discovery_uses_the_timeout(self):
+        source = MqttSource({"uri": "mqtt://b/t", "data_type": "compact", "timeout": 60})
+        with (
+            patch("streamdaq.io.sources.mqtt_source.pw.io.mqtt.read"),
+            patch("streamdaq.io.sources.base.discover_native_evb_schema") as mock_discover,
+            patch("streamdaq.io.sources.base.convert_raw_evb_to_native_format"),
+        ):
+            source()
+            assert mock_discover.call_args.kwargs["timeout_seconds"] == 60
+
+    def test_compact_schema_discovery_keeps_the_sniffer_default(self):
+        source = MqttSource({"uri": "mqtt://b/t", "data_type": "compact"})
+        with (
+            patch("streamdaq.io.sources.mqtt_source.pw.io.mqtt.read"),
+            patch("streamdaq.io.sources.base.discover_native_evb_schema") as mock_discover,
+            patch("streamdaq.io.sources.base.convert_raw_evb_to_native_format"),
+        ):
+            source()
+            assert "timeout_seconds" not in mock_discover.call_args.kwargs
 
 
 class TestKafkaSource:

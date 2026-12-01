@@ -18,10 +18,17 @@ class CustomSource(BaseSource):
     tuple, which streamdaq sniffs, converts to native form and post-transforms.
     """
 
-    def __init__(self, factory: Callable[..., Any], data_format: str, connector_params: dict):
+    def __init__(
+        self,
+        factory: Callable[..., Any],
+        data_format: str,
+        connector_params: dict,
+        timeout: int | None,
+    ):
         self.factory = factory
         self.data_type = data_format
         self.connector_params = connector_params
+        self.timeout = timeout
         self.files_path: str | None = None
 
     def __call__(self, **kwargs) -> pw.Table:
@@ -40,10 +47,12 @@ class CustomSource(BaseSource):
             )
         raw_table, post_transform = result
 
+        # Unset, the sniffer's own default applies
+        timeout = {"timeout_seconds": self.timeout} if self.timeout is not None else {}
         native_evb_schema = discover_native_evb_schema(
             get_table_function=Lambda(lambda: self.factory(**self.connector_params)[0]),
-            timeout_seconds=20,
             files_path=self.files_path,
+            **timeout,
         )
         native_table = convert_raw_evb_to_native_format(raw_table, native_evb_schema)
         return post_transform(native_table)
@@ -56,7 +65,9 @@ def build_custom_input(factory: Callable[..., Any], data_format: str) -> Callabl
         if "connector_params" in params:
             connector_params = params["connector_params"]
         else:
-            connector_params = {k: v for k, v in params.items() if k != "data_format"}
-        return CustomSource(factory, data_format, connector_params)
+            connector_params = {
+                k: v for k, v in params.items() if k not in ("data_format", "timeout")
+            }
+        return CustomSource(factory, data_format, connector_params, params.get("timeout"))
 
     return build

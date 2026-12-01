@@ -47,7 +47,7 @@ A message is invalid if, for example, its first field isn't `time`, a reading ha
 
 ## Schema discovery
 
-You don't need to describe the columns of compact data: Stream DaQ **discovers them from the first valid message** it receives. It waits up to 20 seconds; if no valid message arrives by then, the task fails with a timeout error.
+You don't need to describe the columns of compact data: Stream DaQ **discovers them from the first valid message** it receives. It waits up to 20 seconds; if no valid message arrives by then, the task fails with a timeout error. For streams that send less often, raise the wait with the source's `timeout` setting, in seconds.
 
 The discovered columns are fixed from then on. Fields or tags that only appear in later messages don't become columns.
 
