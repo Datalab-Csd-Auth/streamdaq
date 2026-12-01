@@ -82,6 +82,28 @@ class TestCompactSource:
         assert row["doubled"] == 120.0
         assert row["plant"] == "F"
 
+    def test_schema_discovery_uses_the_timeout(self, monkeypatch):
+        import streamdaq.io.sources.custom_source as custom_source
+
+        discover_kwargs = {}
+
+        def discover(**kwargs):
+            discover_kwargs.update(kwargs)
+            return {"fields": (), "tags": ()}
+
+        monkeypatch.setattr(custom_source, "discover_native_evb_schema", discover)
+        factory_params = {}
+
+        @source(name="CompactTimeout", data_format="compact")
+        def _compact(**params):
+            factory_params.update(params)
+            raw = pw.debug.table_from_rows(schema=EVBSchema, rows=[])
+            return raw, lambda native_table: native_table
+
+        _build_input("CompactTimeout", {"timeout": 60, "data_format": "compact", "a": 1})()
+        assert discover_kwargs["timeout_seconds"] == 60
+        assert factory_params == {"a": 1}
+
     def test_non_tuple_return_raises_a_clear_error(self):
         @source(name="CompactBad", data_format="compact")
         def _compact(**params):
