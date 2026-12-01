@@ -52,6 +52,19 @@ class TestParamSplitting:
         assert source.connector_params == {"arg": 1}
 
 
+class TestBaseSource:
+    def test_a_source_without_read_raw_cannot_be_created(self):
+        class _NoReadRaw(BaseSource):
+            pass
+
+        with pytest.raises(TypeError, match="read_raw"):
+            _NoReadRaw({})
+
+    def test_an_unknown_data_type_fails_at_construction(self):
+        with pytest.raises(ValueError, match="wide"):
+            MqttSource({"data_type": "wide", "uri": "mqtt://b/t"})
+
+
 class TestMqttSource:
     def test_native_call_injects_unique_client_id_and_json_format(self):
         source = MqttSource({"uri": "mqtt://broker/topic", "schema": {"x": "int"}})

@@ -8,6 +8,13 @@ from streamdaq.custom import source
 from streamdaq.io.sources.registry import SOURCE_REGISTRY
 from streamdaq.schema.evb.definitions import EVBSchema
 
+_EVB = {
+    "name": "Temp",
+    "tags": {"plant": "F"},
+    "fields": ["time", "temperature"],
+    "values": [[1645334535000, 60.0]],
+}
+
 
 def _build_input(name: str, params: dict):
     return SOURCE_REGISTRY[name](params)
@@ -52,7 +59,7 @@ class TestNativeSource:
 
 class TestCompactSource:
     def test_converts_then_applies_post_transform(self, monkeypatch):
-        import streamdaq.io.sources.custom_source as custom_source
+        import streamdaq.io.sources.base as sources_base
 
         evb = {
             "name": "Temp",
@@ -62,7 +69,7 @@ class TestCompactSource:
             "values": [[1645334535000, 60.0]],
         }
         monkeypatch.setattr(
-            custom_source,
+            sources_base,
             "discover_native_evb_schema",
             lambda **kwargs: {"fields": (("temperature", float),), "tags": (("plant", str),)},
         )
@@ -83,7 +90,7 @@ class TestCompactSource:
         assert row["plant"] == "F"
 
     def test_schema_discovery_uses_the_timeout(self, monkeypatch):
-        import streamdaq.io.sources.custom_source as custom_source
+        import streamdaq.io.sources.base as sources_base
 
         discover_kwargs = {}
 
@@ -91,7 +98,7 @@ class TestCompactSource:
             discover_kwargs.update(kwargs)
             return {"fields": (), "tags": ()}
 
-        monkeypatch.setattr(custom_source, "discover_native_evb_schema", discover)
+        monkeypatch.setattr(sources_base, "discover_native_evb_schema", discover)
         factory_params = {}
 
         @source(name="CompactTimeout", data_format="compact")
@@ -103,6 +110,42 @@ class TestCompactSource:
         _build_input("CompactTimeout", {"timeout": 60, "data_format": "compact", "a": 1})()
         assert discover_kwargs["timeout_seconds"] == 60
         assert factory_params == {"a": 1}
+
+    def test_decorator_format_wins_over_the_params(self, monkeypatch):
+        import streamdaq.io.sources.base as sources_base
+
+        monkeypatch.setattr(
+            sources_base,
+            "discover_native_evb_schema",
+            lambda **kwargs: {"fields": (("temperature", float),), "tags": ()},
+        )
+
+        @source(name="CompactDespiteParams", data_format="compact")
+        def _compact(**params):
+            raw = pw.debug.table_from_rows(schema=EVBSchema, rows=[([pw.Json(_EVB)],)])
+            return raw, lambda native_table: native_table
+
+        table = _build_input("CompactDespiteParams", {"data_type": "native"})()
+        assert pw.debug.table_to_pandas(table).iloc[0]["temperature"] == 60.0
+
+    def test_declared_schema_skips_discovery(self, monkeypatch):
+        import streamdaq.io.sources.base as sources_base
+
+        def discover(**kwargs):
+            raise AssertionError("a declared schema must not be sniffed")
+
+        monkeypatch.setattr(sources_base, "discover_native_evb_schema", discover)
+
+        @source(name="CompactDeclared", data_format="compact")
+        def _compact(**params):
+            raw = pw.debug.table_from_rows(schema=EVBSchema, rows=[([pw.Json(_EVB)],)])
+            return raw, lambda native_table: native_table
+
+        # Only the declared columns come out; sniffing would also add the "plant" tag
+        table = _build_input("CompactDeclared", {"schema": {"temperature": "float"}})()
+        row = pw.debug.table_to_pandas(table).iloc[0]
+        assert row["temperature"] == 60.0
+        assert "plant" not in table.column_names()
 
     def test_non_tuple_return_raises_a_clear_error(self):
         @source(name="CompactBad", data_format="compact")
