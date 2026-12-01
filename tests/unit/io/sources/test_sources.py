@@ -7,11 +7,13 @@ import pathway as pw
 import pytest
 
 from streamdaq.io.sources import SOURCE_REGISTRY
+from streamdaq.io.sources.base import BaseSource
 from streamdaq.io.sources.csv_source import CsvSource
 from streamdaq.io.sources.kafka_source import KafkaSource
 from streamdaq.io.sources.mqtt_source import MqttSource
 from streamdaq.io.sources.parquet_source import ParquetSource
 from streamdaq.io.sources.python_source import PythonConnectorSource
+from streamdaq.schema.evb.definitions import EVBSchema
 
 
 class TestSourceRegistration:
@@ -131,4 +133,37 @@ class TestParquetSource:
     def test_compact_data_format_is_rejected(self):
         source = ParquetSource({"path": "/tmp/data.parquet", "data_type": "compact"})
         with pytest.raises(ValueError, match="does not support the 'compact' data format"):
+            source()
+
+
+class _EVBListSource(BaseSource):
+    def read_raw(self, schema=None, data_format=None) -> pw.Table:
+        message = {
+            "name": "T",
+            "tags": {"plant": "F"},
+            "fields": ["time", "temp"],
+            "values": [[1645334535000, 60.5]],
+        }
+        return pw.debug.table_from_rows(schema=EVBSchema, rows=[([pw.Json(message)],)])
+
+
+class TestDeclaredCompactSchema:
+    @pytest.mark.parametrize(
+        "schema",
+        [
+            {"temp": "float", "plant": "str"},
+            {"fields": {"temp": "float"}, "tags": {"plant": "str"}},
+        ],
+        ids=["flat", "nested"],
+    )
+    def test_flat_and_nested_forms_give_the_same_columns(self, schema):
+        table = _EVBListSource({"data_type": "compact", "schema": schema})()
+        row = pw.debug.table_to_pandas(table).iloc[0]
+        assert (row["time"], row["temp"], row["plant"]) == (1645334535000, 60.5, "F")
+
+    def test_nested_tags_must_be_str(self):
+        source = _EVBListSource(
+            {"data_type": "compact", "schema": {"fields": {}, "tags": {"plant": "int"}}}
+        )
+        with pytest.raises(ValueError, match="declare them as 'str'"):
             source()

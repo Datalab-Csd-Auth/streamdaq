@@ -80,9 +80,9 @@ _VALID_TIME_DIGITS = 13
 class _EVBMeasurement(BaseModel):
     name: str
     tags: dict[str, str]
-    type: _EVBMeasurementType
+    type: _EVBMeasurementType | None = None
     fields: list[str]
-    values: list[list[int | float]]
+    values: list[list[Any]]
 
     @model_validator(mode="before")
     @classmethod
@@ -97,7 +97,7 @@ class _EVBMeasurement(BaseModel):
                 "instead of JSON-'str' or 'dict'"
             )
 
-        return {str(key).lower(): value for key, value in measurement.items()}
+        return {str(key).strip().lower(): value for key, value in measurement.items()}
 
     def validate_time_is_first_field(self) -> str | None:
         first_field = self.fields[0]
@@ -146,7 +146,7 @@ class _EVBMeasurement(BaseModel):
     @model_validator(mode="after")
     def validate_measurement_after_pydantic(self) -> Self:
         all_errors: list[str] = []
-        validation_functions: list[Callable[[Self], str | None]] = [
+        validation_functions: list[Callable[[], str | None]] = [
             self.validate_time_is_first_field,
             self.validate_lengths_of_fields_and_values,
             self.validate_time_values,
@@ -171,11 +171,9 @@ class SniffedEVBSchema(BaseModel):
     values: list[Any]
     tags: dict[str, str]
 
-    def serialize(self) -> dict[str, Any]:
-        fields: tuple[tuple[str, type]] = tuple(
+    def serialize(self) -> dict[str, tuple[tuple[str, type], ...]]:
+        fields: tuple[tuple[str, type], ...] = tuple(
             (field, type(value)) for field, value in zip(self.fields, self.values)
         )
-        tags: tuple = tuple()
-        if len(self.tags) > 0:
-            tags: tuple[tuple[str, str]] = tuple((tag, str) for tag in self.tags.keys())
+        tags: tuple[tuple[str, type], ...] = tuple((tag, str) for tag in self.tags.keys())
         return {"fields": fields, "tags": tags}

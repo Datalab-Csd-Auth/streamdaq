@@ -138,6 +138,32 @@ class TestEVBMeasurementValidation:
             )
 
 
+class TestEVBMeasurementOptionalParts:
+    def test_type_is_optional(self):
+        measurement = _measurement()
+        del measurement["type"]
+        model = ValidatableEVBSchema(measurements=[measurement])
+        assert model.measurements[0].type is None
+
+    def test_tags_are_required(self):
+        measurement = _measurement()
+        del measurement["tags"]
+        with pytest.raises(ValidationError, match="tags"):
+            ValidatableEVBSchema(measurements=[measurement])
+
+    def test_keys_are_stripped_before_validation(self):
+        measurement = {f" {key} ": value for key, value in _measurement().items()}
+        model = ValidatableEVBSchema(measurements=[measurement])
+        assert model.measurements[0].name == "Temp"
+
+    def test_values_can_be_of_any_type(self):
+        values = [[1645334535000, "on", True, None]]
+        model = ValidatableEVBSchema(
+            measurements=[_measurement(fields=["time", "state", "flag", "empty"], values=values)]
+        )
+        assert model.measurements[0].values == values
+
+
 class TestSniffedEVBSchemaSerialize:
     def test_maps_fields_to_value_types(self):
         result = SniffedEVBSchema(
