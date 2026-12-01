@@ -94,7 +94,6 @@ class EVBMockStream(pw.io.python.ConnectorSubject):
                 )
 
             fields = self.corrupt_fields(fields)
-            # current_values = self.corrupt_values(current_values)
 
             evb_message = {
                 "measurements": [
@@ -122,11 +121,3 @@ class EVBMockStream(pw.io.python.ConnectorSubject):
         fields_copy = copy.deepcopy(fields)
         random.shuffle(fields_copy)
         return fields_copy
-
-    def corrupt_values(self, values: list[Any], corruption_probability: float = 0.1) -> list[Any]:
-        if random.uniform(0, 1) > corruption_probability:
-            return values
-
-        values_copy = copy.deepcopy(values)
-        random.shuffle(values_copy)
-        return values_copy

@@ -152,6 +152,15 @@ class TestWindowChecksConfig:
         assert config.groupby_column is None
         assert config.include_window_bounds is True
 
+    def test_groupby_column_accepts_several_columns(self):
+        config = WindowChecksConfig(
+            window=WindowConfig(type="tumbling", params={"duration": 5}),
+            checks=[_window_check()],
+            windowby_column="time",
+            groupby_column=["plant", "unit_id"],
+        )
+        assert config.groupby_column == ["plant", "unit_id"]
+
 
 def _instant_check() -> InstantCheckConfig:
     return InstantCheckConfig(
@@ -228,7 +237,7 @@ class TestTaskConfigStartabilityValidation:
                 )
             )
         assert exc_info.value.status_code == 422
-        assert "At least one instant check or window check is required." in exc_info.value.detail
+        assert "At least one instant, window or schema check is required." in exc_info.value.detail
 
     def test_window_config_with_empty_checks_counts_as_no_checks(self):
         with pytest.raises(HTTPException) as exc_info:
@@ -239,7 +248,7 @@ class TestTaskConfigStartabilityValidation:
                 )
             )
         assert exc_info.value.status_code == 422
-        assert "At least one instant check or window check is required." in exc_info.value.detail
+        assert "At least one instant, window or schema check is required." in exc_info.value.detail
 
 
 class TestInactivityDetectionParams:

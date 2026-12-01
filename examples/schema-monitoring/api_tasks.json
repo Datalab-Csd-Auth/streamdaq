@@ -1,0 +1,90 @@
+[
+  {
+    "name": "sensors_full",
+    "input": {
+      "type": "jsonlines",
+      "params": {
+        "path": "events",
+        "object_pattern": "*.jsonl"
+      }
+    },
+    "output": {
+      "type": "jsonlines",
+      "params": {
+        "filename": "api_full.jsonl"
+      }
+    },
+    "instant_checks": [
+      {
+        "name": "valid_temperature",
+        "check_class": "InRange",
+        "params": {
+          "column": "temperature",
+          "low": -30,
+          "high": 50
+        }
+      }
+    ],
+    "schema_config": {
+      "schema": {
+        "timestamp": "int",
+        "sensor": "str",
+        "temperature": "float"
+      }
+    }
+  },
+  {
+    "name": "sensors_evolving",
+    "input": {
+      "type": "jsonlines",
+      "params": {
+        "path": "events",
+        "object_pattern": "*.jsonl"
+      }
+    },
+    "output": {
+      "type": "jsonlines",
+      "params": {
+        "filename": "api_evolving.jsonl"
+      }
+    },
+    "instant_checks": [
+      {
+        "name": "valid_temperature",
+        "check_class": "InRange",
+        "params": {
+          "column": "temperature",
+          "low": -30,
+          "high": 50
+        }
+      }
+    ],
+    "schema_config": {
+      "schema": {
+        "timestamp": "int",
+        "sensor": "str",
+        "temperature": "float"
+      },
+      "on_violations": {
+        "on_unexpected": {
+          "evolve": {
+            "after_n": 3,
+            "policies": [
+              {
+                "observed": [
+                  "numeric"
+                ],
+                "action": "evolve"
+              }
+            ]
+          }
+        },
+        "on_malformed": {
+          "alert": {
+            "how_many": 5
+          }
+        }
+      }
+    }
+  }
+]

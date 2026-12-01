@@ -1,3 +1,5 @@
+import asyncio
+import traceback
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
@@ -6,7 +8,10 @@ from fastapi.responses import RedirectResponse
 
 from streamdaq.__about__ import __version__
 from streamdaq.api.routes import router
-from streamdaq.api.utils import DEFAULT_GRACEFUL_KILL_TIMEOUT_SECONDS
+from streamdaq.api.utils import (
+    DEFAULT_GRACEFUL_KILL_TIMEOUT_SECONDS,
+    SCHEMA_EVOLUTION_INTERVAL_SECONDS,
+)
 
 if TYPE_CHECKING:
     from streamdaq.sessions import Session
@@ -35,5 +40,16 @@ class StreamdaqApi:
 
     @asynccontextmanager
     async def lifespan(self, app: FastAPI):  # https://fastapi.tiangolo.com/advanced/events/
+        schema_evolution = asyncio.create_task(self._evolve_schemas_periodically())
         yield
+        schema_evolution.cancel()
         self.session.gracefully_kill(DEFAULT_GRACEFUL_KILL_TIMEOUT_SECONDS)
+
+    async def _evolve_schemas_periodically(self) -> None:
+        # On the event loop, like the routes, so it never hot-swaps a task concurrently with them
+        while True:
+            await asyncio.sleep(SCHEMA_EVOLUTION_INTERVAL_SECONDS)
+            try:
+                self.session.evolve_schemas()
+            except Exception:
+                traceback.print_exc()

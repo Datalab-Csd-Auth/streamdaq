@@ -1,5 +1,6 @@
 """Tests for the built-in source classes and their auto-registration."""
 
+import json
 from unittest.mock import patch
 
 import pandas as pd
@@ -12,7 +13,7 @@ from streamdaq.io.sources.kafka_source import KafkaSource
 from streamdaq.io.sources.mqtt_source import MqttSource
 from streamdaq.io.sources.parquet_source import ParquetSource
 from streamdaq.io.sources.python_source import PythonConnectorSource
-from streamdaq.schema.evb.definitions import EVBSchema
+from streamdaq.schema.contract import SchemaContract
 
 
 class TestSourceRegistration:
@@ -66,42 +67,38 @@ class TestBaseSource:
 
 
 class TestMqttSource:
-    def test_native_call_injects_unique_client_id_and_json_format(self):
+    def test_reads_raw_messages_with_a_unique_client_id(self):
         source = MqttSource({"uri": "mqtt://broker/topic", "schema": {"x": "int"}})
         with patch("streamdaq.io.sources.mqtt_source.pw.io.mqtt.read") as mock_read:
-            source()
+            source.read_raw()
             call = mock_read.call_args.kwargs
             assert "client_id=streamdaq_reader_" in call["uri"]
-            assert call["format"] == "json"
+            assert call["format"] == "raw"
+            assert "schema" not in call
 
-    def test_compact_schema_discovery_uses_the_timeout(self):
+    def test_schema_discovery_uses_the_timeout(self):
         source = MqttSource({"uri": "mqtt://b/t", "data_type": "compact", "timeout": 60})
-        with (
-            patch("streamdaq.io.sources.mqtt_source.pw.io.mqtt.read"),
-            patch("streamdaq.io.sources.base.discover_native_evb_schema") as mock_discover,
-            patch("streamdaq.io.sources.base.convert_raw_evb_to_native_format"),
-        ):
-            source()
+        with patch("streamdaq.io.sources.base.discover_schema") as mock_discover:
+            mock_discover.return_value = SchemaContract()
+            source.contract()
             assert mock_discover.call_args.kwargs["timeout_seconds"] == 60
 
-    def test_compact_schema_discovery_keeps_the_sniffer_default(self):
+    def test_schema_discovery_keeps_the_sniffer_default(self):
         source = MqttSource({"uri": "mqtt://b/t", "data_type": "compact"})
-        with (
-            patch("streamdaq.io.sources.mqtt_source.pw.io.mqtt.read"),
-            patch("streamdaq.io.sources.base.discover_native_evb_schema") as mock_discover,
-            patch("streamdaq.io.sources.base.convert_raw_evb_to_native_format"),
-        ):
-            source()
-            assert "timeout_seconds" not in mock_discover.call_args.kwargs
+        with patch("streamdaq.io.sources.base.discover_schema") as mock_discover:
+            mock_discover.return_value = SchemaContract()
+            source.contract()
+            assert mock_discover.call_args.kwargs["timeout_seconds"] == 20
 
 
 class TestKafkaSource:
-    def test_native_call_defaults_group_id(self):
+    def test_reads_raw_messages_and_defaults_group_id(self):
         source = KafkaSource({"topic": "t"})
         with patch("streamdaq.io.sources.kafka_source.pw.io.kafka.read") as mock_read:
-            source()
-            rdkafka_settings = mock_read.call_args.kwargs["rdkafka_settings"]
-            assert rdkafka_settings["group.id"].startswith("streamdaq_reader_")
+            source.read_raw()
+            call = mock_read.call_args.kwargs
+            assert call["format"] == "raw"
+            assert call["rdkafka_settings"]["group.id"].startswith("streamdaq_reader_")
 
 
 class TestParquetSource:
@@ -122,20 +119,152 @@ class TestParquetSource:
         assert sorted(pw.debug.table_to_pandas(source())["x"].tolist()) == [1, 2, 3]
 
     def test_compact_data_format_is_rejected(self):
-        source = ParquetSource({"path": "/tmp/data.parquet", "data_type": "compact"})
         with pytest.raises(ValueError, match="does not support the 'compact' data format"):
-            source()
+            ParquetSource({"path": "/tmp/data.parquet", "data_type": "compact"})
 
 
-class _EVBListSource(BaseSource):
-    def read_raw(self, schema=None, data_format=None) -> pw.Table:
-        message = {
-            "name": "T",
-            "tags": {"plant": "F"},
-            "fields": ["time", "temp"],
-            "values": [[1645334535000, 60.5]],
-        }
-        return pw.debug.table_from_rows(schema=EVBSchema, rows=[([pw.Json(message)],)])
+class _RawSource(BaseSource):
+    """Reads the ``messages`` param as raw JSON text, one message per row, like the built-in
+    sources do."""
+
+    def read_raw(self) -> pw.Table:
+        rows = [
+            (message if isinstance(message, str) else json.dumps(message),)
+            for message in self.connector_params["messages"]
+        ]
+        return pw.debug.table_from_rows(schema=pw.schema_from_types(data=str), rows=rows)
+
+
+def _rows(params: dict) -> list[dict]:
+    table = _RawSource(params)()
+    return pw.debug.table_to_pandas(table).to_dict("records")
+
+
+def _evb(measurement: dict) -> dict:
+    return {"measurements": [measurement]}
+
+
+_TEMP = {
+    "name": "T",
+    "tags": {"plant": "F"},
+    "fields": ["time", "temp"],
+    "values": [[1645334535000, 60.5]],
+}
+
+
+class _EVBListSource(_RawSource):
+    def __init__(self, params: dict) -> None:
+        super().__init__({**params, "messages": [_evb(_TEMP)]})
+
+
+class TestNativeMessages:
+    def test_declared_schema_gives_typed_columns_and_ignores_extra_fields(self):
+        rows = _rows(
+            {
+                "schema": {"reading": "int", "temp": "float", "unit": "str"},
+                "messages": [{"reading": 1, "temp": 20, "unit": "u1", "extra": True}],
+            }
+        )
+        assert rows == [{"reading": 1, "temp": 20.0, "unit": "u1"}]
+
+    def test_nonconforming_messages_are_dropped(self):
+        rows = _rows(
+            {
+                "schema": {"reading": "int", "temp": "float"},
+                "messages": [
+                    {"reading": 1, "temp": 20.5},
+                    {"reading": 2},  # missing
+                    {"reading": 3, "temp": None},  # null
+                    {"reading": 4, "temp": "hot"},  # wrong type
+                    "this is not json",
+                ],
+            }
+        )
+        assert rows == [{"reading": 1, "temp": 20.5}]
+
+    def test_without_a_schema_it_is_sniffed(self):
+        with patch("streamdaq.io.sources.base.discover_schema") as mock_discover:
+            mock_discover.return_value = SchemaContract.from_schema_params({"reading": "int"})
+            rows = _rows({"messages": [{"reading": 1, "temp": 20.5}]})
+        assert rows == [{"reading": 1}]
+
+
+class TestCompactMessages:
+    def test_rows_get_time_fields_and_tags_by_name(self):
+        rows = _rows(
+            {
+                "data_type": "compact",
+                "schema": {"temp": "float", "count": "int", "plant": "str"},
+                "messages": [
+                    _evb(
+                        {
+                            "name": "T",
+                            "tags": {"plant": "F"},
+                            "fields": ["time", "count", "temp"],
+                            "values": [[1645334535000, 3, 60.5], [1645334536000, 4, 61.0]],
+                        }
+                    )
+                ],
+            }
+        )
+        assert rows == [
+            {"temp": 60.5, "count": 3, "plant": "F", "time": 1645334535000},
+            {"temp": 61.0, "count": 4, "plant": "F", "time": 1645334536000},
+        ]
+
+    def test_str_fields_keep_their_type(self):
+        rows = _rows(
+            {
+                "data_type": "compact",
+                "schema": {"state": "str"},
+                "messages": [
+                    _evb(
+                        {
+                            "name": "T",
+                            "tags": {},
+                            "fields": ["time", "state"],
+                            "values": [[1645334535000, "on"]],
+                        }
+                    )
+                ],
+            }
+        )
+        assert rows == [{"state": "on", "time": 1645334535000}]
+
+    @pytest.mark.parametrize(
+        "keys",
+        [("Name", "Tags", "FIELDS", "Values"), (" name", "tags ", " fields ", "values")],
+        ids=["case", "spaces"],
+    )
+    def test_keys_are_matched_regardless_of_case_and_spaces(self, keys):
+        name, tags, fields, values = keys
+        measurement = {name: "T", tags: {"plant": "F"}, fields: ["time", "temp"]}
+        measurement[values] = [[1645334535000, 60.5]]
+        rows = _rows(
+            {
+                "data_type": "compact",
+                "schema": {"temp": "float", "plant": "str"},
+                "messages": [_evb(measurement)],
+            }
+        )
+        assert rows == [{"temp": 60.5, "plant": "F", "time": 1645334535000}]
+
+    def test_a_measurement_without_tags_is_dropped(self):
+        without_tags = {key: value for key, value in _TEMP.items() if key != "tags"}
+        rows = _rows(
+            {
+                "data_type": "compact",
+                "schema": {"temp": "float"},
+                "messages": [_evb(without_tags), _evb(_TEMP)],
+            }
+        )
+        assert rows == [{"temp": 60.5, "time": 1645334535000}]
+
+    def test_extra_fields_and_tags_are_ignored(self):
+        rows = _rows(
+            {"data_type": "compact", "schema": {"temp": "float"}, "messages": [_evb(_TEMP)]}
+        )
+        assert rows == [{"temp": 60.5, "time": 1645334535000}]
 
 
 class TestDeclaredCompactSchema:
@@ -153,8 +282,7 @@ class TestDeclaredCompactSchema:
         assert (row["time"], row["temp"], row["plant"]) == (1645334535000, 60.5, "F")
 
     def test_nested_tags_must_be_str(self):
-        source = _EVBListSource(
-            {"data_type": "compact", "schema": {"fields": {}, "tags": {"plant": "int"}}}
-        )
         with pytest.raises(ValueError, match="declare them as 'str'"):
-            source()
+            _EVBListSource(
+                {"data_type": "compact", "schema": {"fields": {}, "tags": {"plant": "int"}}}
+            )

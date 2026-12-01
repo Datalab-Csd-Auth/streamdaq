@@ -35,6 +35,9 @@ def serve(session: Session, host: str, port: int, **kwargs) -> None:
     if not session.clear:
         session.restore_tasks()
 
+    # The API runs the schema evolution, so the workers send their violations to the session
+    session.schema_evolution = True
+
     # Start the already added tasks (if any)
     session.start()
 

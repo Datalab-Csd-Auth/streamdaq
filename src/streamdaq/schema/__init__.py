@@ -1,3 +1,3 @@
-from .evb import EVBSchema, ValidatableEVBSchema
+from .evb import EVBSchema
 
-__all__ = ["EVBSchema", "ValidatableEVBSchema"]
+__all__ = ["EVBSchema"]

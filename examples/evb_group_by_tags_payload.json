@@ -1,0 +1,45 @@
+[
+  {
+    "name": "per_plant_and_unit",
+    "input": {
+      "type": "mqtt_evb_grouped",
+      "params": {
+        "data_type": "compact",
+        "connector_params": {
+          "uri": "mqtt://127.0.0.1:1883",
+          "topic": "evb/data",
+          "group_by_tags": ["plant", "unit_id"]
+        }
+      }
+    },
+    "output": {
+      "type": "mqtt",
+      "params": {
+        "uri": "mqtt://127.0.0.1:1883",
+        "topic": "evb/output_grouped"
+      }
+    },
+    "window_checks_config": {
+      "windowby_column": "time",
+      "groupby_column": "group",
+      "window": {
+        "type": "tumbling",
+        "params": {
+          "duration": 5000
+        }
+      },
+      "checks": [
+        {
+          "name": "minimum_message_count",
+          "measure": {
+            "type": "Count",
+            "params": {
+              "column": "time"
+            }
+          },
+          "must_be": ">= 1"
+        }
+      ]
+    }
+  }
+]

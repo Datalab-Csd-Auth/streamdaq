@@ -54,9 +54,7 @@ class EVBKeyNames(LowercaseStrEnum):
 
 
 class _StreamdaqInternalColumnNames(LowercaseStrEnum):
-    PYDANTIC_ERRORS = auto()
     TIME = auto()
-    VALIDATION_ERRORS_REPORT = auto()
 
 
 # ============== EVB Data Schema for Pathway operations - No Validation ==============
@@ -160,20 +158,3 @@ class _EVBMeasurement(BaseModel):
         if len(all_errors) > 0:
             raise ValueError(" Also, ".join(all_errors))
         return self
-
-
-class ValidatableEVBSchema(BaseModel):
-    measurements: list[_EVBMeasurement]
-
-
-class SniffedEVBSchema(BaseModel):
-    fields: list[str]
-    values: list[Any]
-    tags: dict[str, str]
-
-    def serialize(self) -> dict[str, tuple[tuple[str, type], ...]]:
-        fields: tuple[tuple[str, type], ...] = tuple(
-            (field, type(value)) for field, value in zip(self.fields, self.values)
-        )
-        tags: tuple[tuple[str, type], ...] = tuple((tag, str) for tag in self.tags.keys())
-        return {"fields": fields, "tags": tags}

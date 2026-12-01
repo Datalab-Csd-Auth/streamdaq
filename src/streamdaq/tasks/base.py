@@ -4,6 +4,7 @@ import operator
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import reduce
+from multiprocessing.queues import Queue
 from pathlib import Path
 from typing import Any, Self
 
@@ -16,13 +17,20 @@ from streamdaq.checks.window.base import WindowDataQualityCheck
 from streamdaq.io.sources import BaseSource
 from streamdaq.measures.base import DataQualityMeasure
 from streamdaq.orchestration.utils import gracefully_kill, load_additional_files
+from streamdaq.schema.config import SchemaConfig
+from streamdaq.schema.contract import SchemaContract
+from streamdaq.schema.validation import ViolationReporter, build_alerts
 from streamdaq.storage.watermark_store import WatermarkStore
 from streamdaq.tasks.task_output import TaskOutput
 from streamdaq.temporal.windows.commons import WINDOW_END_COLUMN_NAME, WINDOW_START_COLUMN_NAME
 from streamdaq.windows.base import Window
 
 
-def _run_task_in_worker(files_path: str | None, task_payload: bytes) -> None:
+def _run_task_in_worker(
+    files_path: str | None,
+    task_payload: bytes,
+    violations_queue: Queue | None = None,
+) -> None:
     # Reload user files before deserializing the task for MacOS multiprocessing compatibility
     if files_path:
         load_additional_files(files_path)
@@ -30,6 +38,7 @@ def _run_task_in_worker(files_path: str | None, task_payload: bytes) -> None:
     task = dill.loads(task_payload)
     if isinstance(task.input, BaseSource):
         task.input.files_path = files_path
+    task._violations_queue = violations_queue
     task._pw_task_worker_function()
 
 
@@ -42,7 +51,7 @@ class Task:
     window_checks: list[WindowDataQualityCheck] = field(default_factory=lambda: [])
     window: Window | None = None
     windowby_column: str | None = None
-    groupby_column: str | None = None
+    groupby_column: str | list[str] | None = None
     wait_for_late: int | None = None
     include_window_bounds: bool = True
     include_streamdaq_metadata: bool = True
@@ -53,13 +62,29 @@ class Task:
     files_path: str | None = None
     watermark_path: str | None = None
     version: int = 1
+    schema_config: SchemaConfig | None = None
+    contract: SchemaContract | None = None  # resolved by the session before the task starts
 
     def __post_init__(self):
         self.instant_table: pw.Table | None = None
         self.window_table: pw.Table | None = None
         self._pw_process: multiprocessing.Process | None = None
+        self._violations_queue: Queue | None = None
+        self._schema_evolution = False  # set by the session, which runs the evolution
         self._resume_instant_watermark: int | None = None
         self._resume_window_watermark: int | None = None
+        if self.schema_config is not None:
+            self.__set_up_schema_monitoring()
+
+    def __set_up_schema_monitoring(self) -> None:
+        if not isinstance(self.input, BaseSource):
+            source_type = getattr(self.input, "source_type", "") or type(self.input).__name__
+            raise ValueError(f"Schema monitoring is not supported for '{source_type}' sources.")
+        if self.schema_config.schema_:
+            # It replaces the input's `schema` param, kept for older payloads
+            self.input.schema_params = self.schema_config.schema_
+        if not self.input.schema_params and not self.schema_config.sniff:
+            raise ValueError("Schema checks need a 'schema', 'sniff' enabled, or both.")
 
     def add_instant_checks(self, *instant_checks: InstantDataQualityCheck) -> Self:
         for instant_check in instant_checks:
@@ -95,10 +120,39 @@ class Task:
             return
         gracefully_kill(self._pw_process, timeout_seconds)
 
+    def build_contract(self) -> tuple[SchemaContract, list[str]]:
+        """The declared, sniffed or hybrid contract, and any declared/sniffed type conflicts."""
+        contract = SchemaContract.from_schema_params(self.input.schema_params)
+        conflicts = []
+        if self.schema_config.sniff:
+            sniffed = self.input.sniff(self.schema_config.sniff)
+            if contract.fields:
+                contract, conflicts = contract.merge(sniffed)
+            else:
+                contract = sniffed
+        return self.input.with_time(contract), conflicts
+
+    def referenced_columns(self) -> set[str]:
+        """The columns the checks, the windowing and the grouping use."""
+        columns = {self.windowby_column, *self._group_columns()}
+        users = [*self.instant_checks, *(check.measure for check in self.window_checks)]
+        for user in users:
+            columns.update(getattr(user, "columns", None) or [])
+            for attribute in ("column", "time_column", "other_column"):
+                columns.add(getattr(user, attribute, None))
+        columns.discard(None)
+        return columns
+
     def _start_pw_process(self) -> None:
+        # A queue can't be serialized with the task; the worker gets it as a process argument
+        self._violations_queue = None
         task_payload = dill.dumps(self)
+        # The worker sends the violations that can evolve back to the session, which counts them
+        if self._schema_evolution:
+            self._violations_queue = multiprocessing.Queue()
         self._pw_process = multiprocessing.Process(
-            target=_run_task_in_worker, args=(self.files_path, task_payload)
+            target=_run_task_in_worker,
+            args=(self.files_path, task_payload, self._violations_queue),
         )
         self._pw_process.start()
 
@@ -108,7 +162,10 @@ class Task:
             self._resume_instant_watermark = watermark_store.read_instant_watermark()
             self._resume_window_watermark = watermark_store.read_window_watermark()
 
-        table: pw.Table = self.input(**self.input_kwargs)
+        if self.schema_config is not None:
+            table, alerts_table = self.__read_monitored()
+        else:
+            table, alerts_table = self.input(**self.input_kwargs), None
         if self.append_only_input:
             # Without it, Pathway keeps state for retractions that never come, so memory grows
             table = table.assert_append_only()
@@ -119,7 +176,7 @@ class Task:
             self.__subscribe_watermark(instant_table, window_table, watermark_store)
 
         if isinstance(self.output, TaskOutput):
-            self.__write_task_output(instant_table, window_table, inactivity_table)
+            self.__write_task_output(instant_table, window_table, inactivity_table, alerts_table)
         elif isinstance(self.output, Callable):
             if instant_table:
                 self.output(instant_table, **self.output_kwargs)
@@ -127,6 +184,8 @@ class Task:
                 self.output(inactivity_table, **self._output_kwargs_with_suffix("inactivity"))
             if window_table:
                 self.output(window_table, **self._output_kwargs_with_suffix("window"))
+            if alerts_table is not None:
+                self.output(alerts_table, **self._output_kwargs_with_suffix("schema_alerts"))
 
         try:
             pw.run(monitoring_level=pw.MonitoringLevel.NONE, default_logging=False)
@@ -139,12 +198,15 @@ class Task:
         instant_table: pw.Table | None,
         window_table: pw.Table | None,
         inactivity_table: pw.Table | None,
+        alerts_table: pw.Table | None,
     ) -> None:
         """Writes every result to `meta_stream`, and splits them by the checks' verdicts.
 
         `valid_only` gets the rows where every check passed, `errors_only` the rows where any
         check failed. Window rows are judged by the window checks that have a `must_be`, and go
         to a `_window` destination; inactivity rows only go to `meta_stream`, at `_inactivity`.
+        Schema alerts go to a `_schema_alerts` destination, for both `meta_stream` and
+        `errors_only`.
         """
         output = self.output
         instant_checks = [check.name for check in self.instant_checks]
@@ -176,12 +238,22 @@ class Task:
                     table.filter(~passed),
                     **self._output_kwargs_with_suffix(suffix, output.errors_only_kwargs),
                 )
+        if alerts_table is not None:
+            output.meta_stream(
+                alerts_table,
+                **self._output_kwargs_with_suffix("schema_alerts", output.meta_stream_kwargs),
+            )
+            if output.errors_only is not None:
+                output.errors_only(
+                    alerts_table,
+                    **self._output_kwargs_with_suffix("schema_alerts", output.errors_only_kwargs),
+                )
 
     def _output_kwargs_with_suffix(
         self, suffix: str | None, output_kwargs: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        """Derive output kwargs for a secondary table (window / inactivity) by suffixing the
-        destination of the primary (instant) output, so each table lands in its own sink.
+        """Derive output kwargs for a secondary table (window / inactivity / alerts) by suffixing
+        the destination of the primary (instant) output, so each table lands in its own sink.
 
         ``output_kwargs`` defaults to the task's; ``TaskOutput`` passes each stream's own.
         Without a suffix, the destination is kept as it is.
@@ -220,6 +292,41 @@ class Task:
             ),
         }
         return input_table.assert_append_only().inactivity_detection(**kwargs)
+
+    def __read_monitored(self) -> tuple[pw.Table, pw.Table]:
+        """Reads the raw input and validates it against the contract.
+
+        Returns the valid rows as typed columns and the schema alerts. Records with violations
+        only become alerts; they never reach the checks.
+        """
+        source, contract = self.input, self.contract
+        reporter = None
+        if self._violations_queue is not None:
+            reporter = ViolationReporter(
+                set(self.schema_config.evolution), contract.version, self.windowby_column
+            )
+        valid, alert_bodies, checked = source.parse(
+            source.read_raw(),
+            contract,
+            self.schema_config,
+            time_column=self.windowby_column,
+            reporter=reporter,
+        )
+        if reporter is not None:
+            queue = self._violations_queue
+            pw.io.subscribe(
+                checked,
+                on_change=lambda key, row, time, is_addition: None,
+                on_time_end=lambda time: reporter.flush(queue),
+            )
+        alerts = build_alerts(
+            alert_bodies,
+            task_name=self.name,
+            task_version=self.version,
+            contract_version=contract.version,
+            include_raw=self.schema_config.include_raw,
+        )
+        return valid, alerts
 
     def __subscribe_watermark(
         self,
@@ -278,9 +385,10 @@ class Task:
 
     def __add_streamdaq_metadata(self, table: pw.Table) -> pw.Table:
         if self.include_streamdaq_metadata:
-            return table.with_columns(
-                _streamdaq_metadata=pw.Json({"task_name": self.name, "task_version": self.version})
-            )
+            metadata = {"task_name": self.name, "task_version": self.version}
+            if self.contract is not None:
+                metadata["contract_version"] = self.contract.version
+            return table.with_columns(_streamdaq_metadata=pw.Json(metadata))
         return table
 
     def __collect_reduce_measurement_assessment_kwargs(
@@ -300,8 +408,12 @@ class Task:
         )
 
         # The group each window belongs to, so that grouped results can be told apart
-        if self.groupby_column:
-            reduce_kwargs[self.groupby_column] = pw.this._pw_instance
+        group_columns = self._group_columns()
+        if len(group_columns) == 1:
+            reduce_kwargs[group_columns[0]] = pw.this._pw_instance
+        else:
+            for index, column in enumerate(group_columns):
+                reduce_kwargs[column] = pw.this._pw_instance[index]
 
         for window_check in self.window_checks:
             # collect reduce kwargs
@@ -336,6 +448,22 @@ class Task:
         ]
         return table.without(*columns_to_remove)
 
+    def _group_columns(self) -> list[str]:
+        if self.groupby_column is None:
+            return []
+        if isinstance(self.groupby_column, str):
+            return [self.groupby_column]
+        return list(self.groupby_column)
+
+    def __window_instance(self, table: pw.Table) -> pw.ColumnExpression | None:
+        group_columns = self._group_columns()
+        if not group_columns:
+            return None
+        if len(group_columns) == 1:
+            return table[group_columns[0]]
+        # Several columns group together as one tuple key
+        return pw.make_tuple(*(table[column] for column in group_columns))
+
     def __construct_window_pw_dag(self, table: pw.Table) -> pw.Table:
         # Collect all kwargs for reduce, measurement, and assessment
         reduce_kwargs, measurement_kwargs, assessment_kwargs = (
@@ -354,7 +482,7 @@ class Task:
             table[self.windowby_column],
             window=watermark_aware_window,
             behavior=pw.temporal.exactly_once_behavior(shift=self.wait_for_late),
-            instance=table[self.groupby_column] if self.groupby_column else None,
+            instance=self.__window_instance(table),
         ).reduce(**reduce_kwargs)
         measurements_table = reduced.with_columns(**measurement_kwargs)
         assessments_table = measurements_table.with_columns(**assessment_kwargs)

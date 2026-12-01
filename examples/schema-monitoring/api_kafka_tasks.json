@@ -1,0 +1,87 @@
+[
+  {
+    "name": "sensors_kafka",
+    "input": {
+      "type": "kafka",
+      "params": {
+        "rdkafka_settings": {
+          "bootstrap.servers": "localhost:9092",
+          "auto.offset.reset": "earliest"
+        },
+        "topic": "sensors"
+      }
+    },
+    "output": {
+      "type": "jsonlines",
+      "params": {
+        "filename": "api_kafka.jsonl"
+      }
+    },
+    "instant_checks": [
+      {
+        "name": "valid_temperature",
+        "check_class": "InRange",
+        "params": {
+          "column": "temperature",
+          "low": -30,
+          "high": 50
+        }
+      }
+    ],
+    "window_checks_config": {
+      "windowby_column": "timestamp",
+      "window": {
+        "type": "tumbling",
+        "params": {
+          "duration": 10
+        }
+      },
+      "checks": [
+        {
+          "name": "enough_readings",
+          "measure": {
+            "type": "Count",
+            "params": {
+              "column": "temperature"
+            }
+          },
+          "must_be": ">= 2"
+        },
+        {
+          "name": "mean_temperature",
+          "measure": {
+            "type": "Mean",
+            "params": {
+              "column": "temperature",
+              "precision": 2
+            }
+          }
+        }
+      ]
+    },
+    "schema_config": {
+      "schema": {
+        "timestamp": "int",
+        "sensor": "str",
+        "temperature": {
+          "type": "float",
+          "required": true,
+          "nullable": false
+        }
+      },
+      "include_raw": true,
+      "on_violations": {
+        "on_unexpected": {
+          "evolve": {
+            "after_n": 3,
+            "policies": [
+              {
+                "action": "evolve"
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+]

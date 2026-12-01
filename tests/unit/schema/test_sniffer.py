@@ -1,11 +1,11 @@
-"""Integration tests for discover_native_evb_schema — real multiprocessing, no mocking."""
+"""Integration tests for discover_schema — real multiprocessing, no mocking."""
 
 import pathway as pw
 import pytest
 
 from streamdaq.schema.evb.definitions import EVBSchema
 from streamdaq.schema.evb.mock_generator import EVBMockStream
-from streamdaq.schema.evb.schema_sniffer import discover_native_evb_schema
+from streamdaq.schema.sniffer import discover_schema, evb_records
 
 # --- Module-level callables (picklable for multiprocessing spawn) ---
 
@@ -42,26 +42,28 @@ def get_table_function_never_valid() -> pw.Table:
 # --- Tests ---
 
 
-class TestDiscoverNativeEVBSchema:
+def _discover(get_table, **kwargs):
+    return discover_schema(
+        get_table_function=get_table, to_records=evb_records, first_n=1, **kwargs
+    )
+
+
+class TestDiscoverEVBSchema:
     @pytest.mark.filterwarnings("ignore::DeprecationWarning")
     def test_happy_path_discovers_schema(self):
-        result = discover_native_evb_schema(
-            get_table_function=get_table_function, timeout_seconds=10
-        )
+        result = _discover(get_table_function, timeout_seconds=10)
 
-        assert isinstance(result, dict)
-        assert set(result) == {"fields", "tags"}
-        assert len(result["fields"]) == 6
-        for field_name, field_type in result["fields"]:
-            assert isinstance(field_name, str)
-            assert field_type is float
+        types = {name: field.type for name, field in result.fields.items()}
+        assert types.pop("time") == "int"
+        assert (types.pop("plant"), types.pop("unit_id")) == ("str", "str")
+        # The mock draws 6 random field names, and two can be the same
+        assert 1 <= len(types) <= 6
+        assert set(types.values()) == {"float"}
 
     @pytest.mark.filterwarnings("ignore::DeprecationWarning")
     def test_timeout_on_invalid_source(self):
-        with pytest.raises(TimeoutError, match="did not respond within"):
-            discover_native_evb_schema(
-                get_table_function=get_table_function_never_valid, timeout_seconds=2
-            )
+        with pytest.raises(TimeoutError, match="found no valid record within"):
+            _discover(get_table_function_never_valid, timeout_seconds=2)
 
 
 _USER_STREAM_MODULE = """
@@ -104,11 +106,7 @@ class TestSchemaSniffReloadsUserFiles:
         load_additional_files(str(tmp_path))
         import streamdaq_user_files_user_stream as user_module
 
-        result = discover_native_evb_schema(
-            get_table_function=user_module.get_user_table,
-            timeout_seconds=10,
-            files_path=str(tmp_path),
-        )
+        result = _discover(user_module.get_user_table, timeout_seconds=10, files_path=str(tmp_path))
 
-        assert set(result) == {"fields", "tags"}
-        assert result["fields"] == (("reading", float),)
+        types = {name: field.type for name, field in result.fields.items()}
+        assert types == {"time": "int", "reading": "float", "plant": "str"}

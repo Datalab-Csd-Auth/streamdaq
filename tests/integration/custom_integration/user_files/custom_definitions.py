@@ -1,11 +1,21 @@
+import json
 from typing import Any
 
 import pathway as pw
 from custom_integration.stream_compact import FiniteCompactEVBStream
-from custom_integration.stream_native import FiniteCustomStream
+from custom_integration.stream_native import COLUMNS, ROWS
 
 from streamdaq.custom import assessment, measure, sink, source
-from streamdaq.schema.evb.definitions import EVBSchema
+
+_RAW = pw.schema_from_types(data=str)
+
+
+class _FiniteRawStream(pw.io.python.ConnectorSubject):
+    """The shared finite stream, one JSON message per row, as a connector reads it raw."""
+
+    def run(self) -> None:
+        for row in ROWS:
+            self.next(data=json.dumps(dict(zip(COLUMNS, row))))
 
 
 @measure(
@@ -38,16 +48,16 @@ def finite_custom_python_source():
     """Reads the shared finite stream through a user-defined native source.
 
     Demonstrates that a user can wrap a Pathway connector in an ``@source`` and reference it by
-    name in the payload, exactly like a built-in input. It returns a native ``pw.Table``.
+    name in the payload, exactly like a built-in input. It returns the raw messages, and
+    streamdaq sniffs their schema and parses them.
     """
 
-    schema = pw.schema_from_types(time=int, measurement=float, status=str)
-    return pw.io.python.read(FiniteCustomStream(), schema=schema)
+    return pw.io.python.read(_FiniteRawStream(), schema=_RAW)
 
 
 @source(name="FiniteCompactEVBSource", data_format="compact")
 def finite_compact_evb_source():
-    raw_table = pw.io.python.read(FiniteCompactEVBStream(), schema=EVBSchema)
+    raw_table = pw.io.python.read(FiniteCompactEVBStream(), schema=_RAW)
 
     def post_transform(native_table: pw.Table) -> pw.Table:
         return native_table

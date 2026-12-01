@@ -2,6 +2,7 @@ import re
 import uuid
 from enum import auto
 
+import pathway as pw
 from strenum import LowercaseStrEnum
 
 from streamdaq.utils.enums import Py312EnumMeta
@@ -12,6 +13,7 @@ DTYPE_STR_TO_DTYPE: dict[str, type] = {
     "str": str,
     "bool": bool,
     "bytes": bytes,
+    "json": pw.Json,
 }
 
 

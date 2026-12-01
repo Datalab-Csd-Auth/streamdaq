@@ -5,6 +5,7 @@ from urllib.request import Request, urlopen
 API_PREFIX = "/api/v1"
 DEFAULT_GRACEFUL_KILL_TIMEOUT_SECONDS = 20
 SWAP_KILL_TIMEOUT_SECONDS = 1
+SCHEMA_EVOLUTION_INTERVAL_SECONDS = 5
 
 
 def is_API_running(host: str, port: int) -> bool:

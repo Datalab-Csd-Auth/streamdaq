@@ -3,16 +3,17 @@ from typing import Any, ClassVar
 
 import pathway as pw
 
-from streamdaq.io.sources.base import BaseSource
+from streamdaq.io.sources.base import BaseSource, RawTable
 from streamdaq.io.utils import DataFormat
 
 
 class CustomSource(BaseSource):
     """A user-defined source registered via the ``@source`` decorator.
 
-    ``read_raw`` is supplied by the user factory rather than a built-in connector: a native
-    factory returns a ``pw.Table``; a compact factory returns a ``(raw_table, post_transform)``
-    tuple, which streamdaq sniffs, converts to native form and post-transforms.
+    ``read_raw`` is supplied by the user factory rather than a built-in connector. It returns
+    the raw messages, one per row in a ``data`` column; a compact factory returns them in a
+    ``(raw_table, post_transform)`` tuple, and streamdaq applies ``post_transform`` to the
+    typed rows.
     """
 
     reserved_param_keys: ClassVar[tuple[str, ...]] = (
@@ -24,18 +25,25 @@ class CustomSource(BaseSource):
         super().__init__(params)
         self.factory = factory
 
-    def read_raw(
-        self, schema=None, data_format=None
-    ) -> pw.Table | tuple[pw.Table, Callable[[pw.Table], pw.Table]]:
+    def read_raw(self) -> RawTable:
         result = self.factory(**self.connector_params)
         if self.data_type == DataFormat.NATIVE:
             if not isinstance(result, pw.Table):
                 raise TypeError(
                     f"A native custom source must return a `pw.Table`, got {type(result).__name__}."
                 )
-        elif not (isinstance(result, tuple) and len(result) == 2 and callable(result[1])):
+            table = result
+        elif isinstance(result, tuple) and len(result) == 2 and callable(result[1]):
+            table = result[0]
+        else:
             raise TypeError(
                 "A compact custom source must return a `(pw.Table, post_transform)` tuple."
+            )
+        if "data" not in table.column_names():
+            raise TypeError(
+                "A custom source must return the raw messages in a `data` column, e.g. "
+                '`pw.io.mqtt.read(..., format="raw")`; streamdaq parses them itself. '
+                f"Got columns {table.column_names()}."
             )
         return result
 

@@ -1,0 +1,61 @@
+[
+  {
+    "name": "evb_mqtt",
+    "input": {
+      "type": "mqtt",
+      "params": {
+        "uri": "mqtt://127.0.0.1:1883",
+        "topic": "evb/data",
+        "data_type": "compact"
+      }
+    },
+    "output": {
+      "type": "jsonlines",
+      "params": {
+        "filename": "api_mqtt_evb.jsonl"
+      }
+    },
+    "window_checks_config": {
+      "windowby_column": "time",
+      "window": {
+        "type": "tumbling",
+        "params": {
+          "duration": 10000
+        }
+      },
+      "checks": [
+        {
+          "name": "messages",
+          "measure": {
+            "type": "Count",
+            "params": {
+              "column": "time"
+            }
+          },
+          "must_be": ">= 5"
+        },
+        {
+          "name": "mean_lonely_rhino",
+          "measure": {
+            "type": "Mean",
+            "params": {
+              "column": "lonely_rhino",
+              "precision": 2
+            }
+          }
+        }
+      ]
+    },
+    "schema_config": {
+      "schema": {
+        "time": "int",
+        "plant": "str",
+        "unit_id": "str"
+      },
+      "sniff": {
+        "first_n": 5
+      },
+      "include_raw": true
+    }
+  }
+]

@@ -16,6 +16,8 @@ from streamdaq.checks.registry import INSTANT_CHECK_REGISTRY
 from streamdaq.io.sinks.registry import SINK_REGISTRY
 from streamdaq.io.sources.registry import SOURCE_REGISTRY
 from streamdaq.measures.registry import MEASURE_REGISTRY
+from streamdaq.schema.config import SchemaConfig
+from streamdaq.schema.policies import SCHEMA_POLICY_REGISTRY
 from streamdaq.temporal.windows.registry import WINDOW_REGISTRY
 from streamdaq.translators.string_to_callable import resolve_must_be
 from streamdaq.utils.enums import Py312EnumMeta
@@ -154,7 +156,9 @@ class WindowChecksConfig(BaseModel):
     window: WindowConfig
     checks: list[WindowCheckConfig]
     windowby_column: str
-    groupby_column: str | None = Field(None, description="Column to key (group by) the stream on")
+    groupby_column: str | list[str] | None = Field(
+        None, description="Column, or columns, to key (group by) the stream on"
+    )
     include_window_bounds: bool = Field(
         True,
         description="Whether to include window start and end columns in window checks output",
@@ -201,8 +205,24 @@ class TaskConfig(BaseModel):
     output: OutputConfig | None = Field(None, description="Output sink configuration.")
     instant_checks: list[InstantCheckConfig] = Field(default_factory=list)
     window_checks_config: WindowChecksConfig | None = None
+    schema_config: SchemaConfig | None = Field(
+        None, description="The expected schema and how each schema violation is handled."
+    )
     status: TaskStatus = Field(default=TaskStatus.RUNNING, description="Current lifecycle status.")
     inactivity_detection_params: InactivityDetectionParams | None = None
+
+    @field_validator("schema_config")
+    @classmethod
+    def validate_custom_policies(cls, v: SchemaConfig | None) -> SchemaConfig | None:
+        # Custom policies are loaded with `streamdaq serve --files`, so they are known here
+        unknown = sorted(v.custom_policies - set(SCHEMA_POLICY_REGISTRY)) if v else []
+        if unknown:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unknown custom schema policies {unknown}. "
+                f"Registered: {sorted(SCHEMA_POLICY_REGISTRY)}",
+            )
+        return v
 
     @property
     def _task_kwargs_exclude_list(self) -> list[str]:
@@ -244,9 +264,10 @@ class TaskConfig(BaseModel):
 
         has_instant_checks = bool(self.instant_checks)
         has_window_checks = bool(self.window_checks_config and self.window_checks_config.checks)
+        has_schema_checks = self.schema_config is not None
 
-        if not has_instant_checks and not has_window_checks:
-            errors.append("At least one instant check or window check is required.")
+        if not has_instant_checks and not has_window_checks and not has_schema_checks:
+            errors.append("At least one instant, window or schema check is required.")
 
         if errors:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=errors)

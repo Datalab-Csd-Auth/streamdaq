@@ -4,7 +4,6 @@ import pathway as pw
 
 from streamdaq.custom import assessment, measure, sink, source
 from streamdaq.io.utils import ensure_unique_mqtt_client_id
-from streamdaq.schema.evb.definitions import EVBSchema
 
 # --- Custom data quality measures ---
 
@@ -47,39 +46,28 @@ def is_within_tolerance(value: float) -> bool:
 
 @source(name="MyNativeDataSource")  # if not specified, ``data_format`` defaults to "native"
 def my_mqtt_native(uri: str, topic: str):
-    """Reads raw messages from MQTT and adds one custom column before registering it as
-    a streamdaq input sources.
+    """Reads JSON messages from MQTT as a streamdaq input source.
     See https://pathway.com/developers/user-guide/connect/live-data-framework-connectors
     for a full list of streamdaq-supported options.
 
-    If not specified otherwise (see below) a source is treated as ``native`` data format.
-    For ``native`` data format, the custom source function should return a pathway Table. The
-    keyword arguments come from the payload's ``connector_params``.
+    A source returns the raw messages, one per row in a ``data`` column; streamdaq parses them
+    with the task's schema, declared or sniffed. The keyword arguments come from the payload's
+    ``connector_params``.
     """
-    schema = pw.schema_builder(  # More: https://pathway.com/developers/user-guide/connect/schema
-        columns={
-            "key": pw.column_definition(dtype=int, primary_key=True),
-            "data": pw.column_definition(dtype=int, default_value=0),
-        },
-        name="my_schema",
-    )
-
     uri = ensure_unique_mqtt_client_id(uri)
-    raw_table = pw.io.mqtt.read(uri=uri, topic=topic, format="json", schema=schema)
-    result = raw_table.with_columns(custom_logic="just an example!")
-    return result
+    return pw.io.mqtt.read(uri=uri, topic=topic, format="raw")
 
 
 @source(name="MyCompactDataSource", data_format="compact")
 def my_mqtt_compact(uri: str, topic: str):
     """Reads raw EVB messages from MQTT for streamdaq to convert to its native format.
 
-    A ``compact`` source returns ``(raw_table, post_transform)``: streamdaq sniffs the schema,
-    converts ``raw_table`` to its native form, and then applies ``post_transform`` to it. The
-    keyword arguments come from the payload's ``connector_params``.
+    A ``compact`` source returns ``(raw_table, post_transform)``: streamdaq parses ``raw_table``
+    to its native form, and then applies ``post_transform`` to it. The keyword arguments come
+    from the payload's ``connector_params``.
     """
     uri = ensure_unique_mqtt_client_id(uri)
-    raw_table = pw.io.mqtt.read(uri=uri, topic=topic, format="json", schema=EVBSchema)
+    raw_table = pw.io.mqtt.read(uri=uri, topic=topic, format="raw")
 
     def post_transform(native_table: pw.Table) -> pw.Table:
         native_table_enriched = native_table.with_columns(custom_logic="just an example!")

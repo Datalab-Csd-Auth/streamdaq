@@ -1,11 +1,14 @@
 """A finite, deterministic compact (EVB) input stream for the custom_integration suite.
 
-Each row is a raw EVB message whose native form has a ``time``, a ``measurement`` field and a
-``status`` tag, reproducing the same two-window scenario as :mod:`custom_integration.stream` (so
-the ``MaxDropBetweenOkReadings`` measure yields the same per-window result). EVB requires 13-digit
-epoch-ms timestamps, so the small offsets of the native stream are shifted onto a 13-digit base.
-Rows are emitted out of time order within each window to exercise ``sort_by_column="time"``.
+Each row is a raw EVB message, as JSON text in a ``data`` column. Its native form has a
+``time``, a ``measurement`` field and a ``status`` tag, reproducing the same two-window scenario
+as :mod:`custom_integration.stream` (so the ``MaxDropBetweenOkReadings`` measure yields the same
+per-window result). EVB requires 13-digit epoch-ms timestamps, so the small offsets of the native
+stream are shifted onto a 13-digit base. Rows are emitted out of time order within each window to
+exercise ``sort_by_column="time"``.
 """
+
+import json
 
 import pathway as pw
 
@@ -36,4 +39,5 @@ class FiniteCompactEVBStream(pw.io.python.ConnectorSubject):
                 "fields": ["time", "measurement"],
                 "values": [[_TIME_BASE + time_offset, measurement]],
             }
-            self.next(measurements=[message])
+            # Raw JSON text, as a connector reads it with format="raw"
+            self.next(data=json.dumps({"measurements": [message]}))

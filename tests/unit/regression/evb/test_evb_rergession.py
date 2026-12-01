@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from streamdaq.schema.evb.definitions import ValidatableEVBSchema
+from streamdaq.schema.evb.definitions import _EVBMeasurement
 
 _CASES_DIR = Path(__file__).parent / "cases"
 
@@ -40,6 +40,11 @@ def _load_cases() -> list[dict]:
 _CASES = _load_cases()
 
 
+def _validate(message: dict) -> None:
+    for measurement in message["measurements"]:
+        _EVBMeasurement.model_validate(measurement)
+
+
 def test_regression_cases_exist():
     """Guard against the suite silently passing because no cases were discovered."""
     assert _CASES, f"No EVB regression cases found in {_CASES_DIR}"
@@ -52,11 +57,11 @@ def test_evb_message_validation(case: dict):
 
     if not expected_errors:
         # Expected valid: validation must not raise.
-        ValidatableEVBSchema(**message)
+        _validate(message)
         return
 
     with pytest.raises(ValidationError) as exc_info:
-        ValidatableEVBSchema(**message)
+        _validate(message)
 
     reported = str(exc_info.value)
     missing = [substring for substring in expected_errors if substring not in reported]

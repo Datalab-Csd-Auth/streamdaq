@@ -66,19 +66,6 @@ class TestCorruptFields:
         assert sorted(result) == sorted(fields)
 
 
-class TestCorruptValues:
-    def test_no_corruption_returns_original(self):
-        stream = EVBMockStream()
-        values = [1645334535000, 42.0, 55.0]
-        assert stream.corrupt_values(values, corruption_probability=0.0) == values
-
-    def test_corruption_preserves_elements(self):
-        stream = EVBMockStream()
-        values = [1645334535000, 42.0, 55.0]
-        result = stream.corrupt_values(values, corruption_probability=1.0)
-        assert sorted(result) == sorted(values)
-
-
 class TestEVBMockStreamRun:
     def test_run_produces_pathway_table(self):
         stream = EVBMockStream(nof_messages=3, nof_non_time_fields=2, sleep_between_sec=0.0)

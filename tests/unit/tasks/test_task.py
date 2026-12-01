@@ -124,6 +124,32 @@ class TestWindowGroupBy:
 
         assert "a_grouping_col" not in window_table.column_names()
 
+    def test_several_columns_group_together_and_each_is_in_the_results(self):
+        from streamdaq.measures.any_column.count import Count
+
+        frame = pd.DataFrame(
+            {"time": [100, 200, 300], "plant": ["p", "p", "q"], "unit": ["u1", "u2", "u1"]}
+        )
+        task = Task(
+            input=lambda: None,
+            output=lambda *a, **k: None,
+            windowby_column="time",
+            groupby_column=["plant", "unit"],
+        )
+        task.add_window_checks(
+            WindowDataQualityCheck("wc", Count(column="time")),
+            window=pw.temporal.tumbling(duration=1000),
+        )
+
+        window_table = task._Task__construct_window_pw_dag(pw.debug.table_from_pandas(frame))
+        rows = pw.debug.table_to_pandas(window_table)
+
+        assert sorted(zip(rows["plant"], rows["unit"], rows["wc"])) == [
+            ("p", "u1", 1),
+            ("p", "u2", 1),
+            ("q", "u1", 1),
+        ]
+
 
 class TestAddChecks:
     def test_instant_checks_only(self):

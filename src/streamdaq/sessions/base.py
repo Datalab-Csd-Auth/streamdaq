@@ -2,6 +2,7 @@ import os
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
+from queue import Empty as EmptyQueueException
 from typing import Self
 
 import lmdb
@@ -9,9 +10,19 @@ import lmdb
 from streamdaq.api.engine import build_task
 from streamdaq.api.models import TaskConfig, TaskMetadata, TaskStatus
 from streamdaq.api.utils import SWAP_KILL_TIMEOUT_SECONDS
+from streamdaq.logging.utils import get_logger
+from streamdaq.schema.contract import (
+    SchemaContract,
+    ViolationCounter,
+    get_contracts_store,
+    get_violations_store,
+)
+from streamdaq.schema.evolution import count_violations, decide
 from streamdaq.storage.codecs.pydantic_codec import PydanticCodec
 from streamdaq.storage.namespace_store import NamespaceStore
 from streamdaq.tasks.base import Task
+
+logger = get_logger(__name__)
 
 
 @dataclass
@@ -21,6 +32,7 @@ class Session:
     files_path: str | None = None
     root_path: str = "./"
     clear: bool = False
+    schema_evolution: bool = False  # set by `streamdaq serve`, which runs the evolution
 
     def __post_init__(self):
         tasks, self.tasks = self.tasks, {}
@@ -94,6 +106,7 @@ class Session:
         for task in self.tasks.values():
             task.files_path = self.files_path
             if task._pw_process is None or not task._pw_process.is_alive():
+                self._resolve_contract(task)
                 task._start_pw_process()
         return self
 
@@ -104,6 +117,98 @@ class Session:
     def get_metadata_store(self) -> NamespaceStore:
         """The persistent store of server-owned task metadata (version, start time)."""
         return NamespaceStore(self.db, "api_task_meta", PydanticCodec(TaskMetadata))
+
+    def get_contracts_store(self) -> NamespaceStore[SchemaContract]:
+        """The persistent store of every task's current schema contract."""
+        return get_contracts_store(self.db)
+
+    def get_violations_store(self) -> NamespaceStore[ViolationCounter]:
+        """The persistent store of schema violation counters, keyed by task, kind and field."""
+        return get_violations_store(self.db)
+
+    def _resolve_contract(self, task: Task) -> None:
+        """Sets the task's schema contract: the stored one, else a new declared/sniffed/hybrid v1.
+
+        Resolving here, before the worker starts, means restarts and hot-swaps never sniff again.
+        """
+        if task.schema_config is None:
+            return
+        contracts_store = self.get_contracts_store()
+        contract = contracts_store.get(task.name)
+        if contract is None:
+            task.input.files_path = self.files_path
+            contract, conflicts = task.build_contract()
+            for conflict in conflicts:
+                logger.warning(f"Task '{task.name}': {conflict}")
+        contract.require(task.referenced_columns())
+        contracts_store[task.name] = contract
+        task.contract = contract
+        task._schema_evolution = self.schema_evolution and bool(task.schema_config.evolution)
+        if task.schema_config.evolution and not self.schema_evolution:
+            logger.warning(
+                f"Task '{task.name}': schema evolution only runs under `streamdaq serve`; "
+                "its 'evolution' settings are ignored."
+            )
+
+    def delete_schema_state(self, task_name: str) -> None:
+        """Remove the task's schema contract and violation counters."""
+        contracts_store = self.get_contracts_store()
+        if task_name in contracts_store:
+            del contracts_store[task_name]
+        self._delete_violation_counters(task_name)
+
+    def _delete_violation_counters(self, task_name: str) -> None:
+        store = self.get_violations_store()
+        keys = [key for key, counter in store.items() if counter.task == task_name]
+        for key in keys:
+            del store[key]
+
+    def evolve_schemas(self) -> None:
+        """Counts the violations the workers sent, and evolves each task's contract when its
+        policies accept a change, by hot-swapping the task.
+
+        Only tasks with a stored configuration (created through the API) can be hot-swapped.
+        """
+        tasks_store = self.get_tasks_store()
+        contracts_store = self.get_contracts_store()
+        violations_store = self.get_violations_store()
+        for name, task in list(self.tasks.items()):
+            if task._violations_queue is None or name not in tasks_store:
+                continue
+            contract = contracts_store[name]
+            while True:
+                try:
+                    messages = task._violations_queue.get_nowait()
+                except EmptyQueueException:
+                    break
+                count_violations(violations_store, name, contract.version, messages)
+
+            evolution = task.schema_config.evolution
+            protected = task.referenced_columns()
+            changes = []
+            for key, counter in list(violations_store.items()):
+                if counter.task != name or counter.version != contract.version or counter.denied:
+                    continue
+                if counter.count < evolution[counter.kind].after_n:
+                    continue
+                decision = decide(counter, contract, evolution[counter.kind], protected)
+                if decision == "deny":
+                    counter.denied = True
+                    violations_store[key] = counter
+                elif decision == "pending":
+                    counter.pending_at = counter.count
+                    violations_store[key] = counter
+                elif decision is not None:
+                    changes.append(decision)
+            if changes:
+                self._evolve_task(name, contract, changes)
+
+    def _evolve_task(self, task_name: str, contract: SchemaContract, changes: list[dict]) -> Task:
+        evolved = contract.apply_changes(changes)
+        self.get_contracts_store()[task_name] = evolved
+        self._delete_violation_counters(task_name)
+        logger.info(f"Task '{task_name}': schema contract evolved to v{evolved.version}: {changes}")
+        return self.hotswap_task(self.get_tasks_store()[task_name])
 
     def _get_watermarks_root(self) -> Path:
         """The directory under which every task's watermark store lives."""
@@ -133,6 +238,7 @@ class Session:
             watermark_path=self._get_watermark_path(config.name),
             version=version,
         )
+        self._resolve_contract(task)
         task._start_pw_process()
 
         self.tasks[config.name] = task
@@ -155,6 +261,7 @@ class Session:
             watermark_path=self._get_watermark_path(name),
             version=version,
         )
+        self._resolve_contract(new_task)
         new_task._start_pw_process()
 
         self.tasks[name] = new_task
