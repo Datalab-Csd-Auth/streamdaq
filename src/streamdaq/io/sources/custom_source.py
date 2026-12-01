@@ -1,13 +1,10 @@
 from collections.abc import Callable
-from typing import Any
+from typing import Any, ClassVar
 
 import pathway as pw
 
 from streamdaq.io.sources.base import BaseSource
 from streamdaq.io.utils import DataFormat
-from streamdaq.schema.evb import discover_native_evb_schema
-from streamdaq.schema.evb.wrangling import convert_raw_evb_to_native_format
-from streamdaq.utils.picklable import Lambda
 
 
 class CustomSource(BaseSource):
@@ -18,56 +15,36 @@ class CustomSource(BaseSource):
     tuple, which streamdaq sniffs, converts to native form and post-transforms.
     """
 
-    def __init__(
-        self,
-        factory: Callable[..., Any],
-        data_format: str,
-        connector_params: dict,
-        timeout: int | None,
-    ):
+    reserved_param_keys: ClassVar[tuple[str, ...]] = (
+        *BaseSource.reserved_param_keys,
+        "data_format",
+    )
+
+    def __init__(self, factory: Callable[..., Any], params: dict) -> None:
+        super().__init__(params)
         self.factory = factory
-        self.data_type = data_format
-        self.connector_params = connector_params
-        self.timeout = timeout
-        self.files_path: str | None = None
 
-    def __call__(self, **kwargs) -> pw.Table:
+    def read_raw(
+        self, schema=None, data_format=None
+    ) -> pw.Table | tuple[pw.Table, Callable[[pw.Table], pw.Table]]:
         result = self.factory(**self.connector_params)
-
         if self.data_type == DataFormat.NATIVE:
             if not isinstance(result, pw.Table):
                 raise TypeError(
                     f"A native custom source must return a `pw.Table`, got {type(result).__name__}."
                 )
-            return result
-
-        if not (isinstance(result, tuple) and len(result) == 2 and callable(result[1])):
+        elif not (isinstance(result, tuple) and len(result) == 2 and callable(result[1])):
             raise TypeError(
                 "A compact custom source must return a `(pw.Table, post_transform)` tuple."
             )
-        raw_table, post_transform = result
-
-        # Unset, the sniffer's own default applies
-        timeout = {"timeout_seconds": self.timeout} if self.timeout is not None else {}
-        native_evb_schema = discover_native_evb_schema(
-            get_table_function=Lambda(lambda: self.factory(**self.connector_params)[0]),
-            files_path=self.files_path,
-            **timeout,
-        )
-        native_table = convert_raw_evb_to_native_format(raw_table, native_evb_schema)
-        return post_transform(native_table)
+        return result
 
 
 def build_custom_input(factory: Callable[..., Any], data_format: str) -> Callable[[dict], Any]:
     """Builds the param-taking source factory that the engine invokes for a custom source."""
 
     def build(params: dict[str, Any]) -> CustomSource:
-        if "connector_params" in params:
-            connector_params = params["connector_params"]
-        else:
-            connector_params = {
-                k: v for k, v in params.items() if k not in ("data_format", "timeout")
-            }
-        return CustomSource(factory, data_format, connector_params, params.get("timeout"))
+        # The decorator fixes what the factory returns, so its format wins over the params
+        return CustomSource(factory, {**params, "data_type": data_format})
 
     return build

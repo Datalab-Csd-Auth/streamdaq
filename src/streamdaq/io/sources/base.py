@@ -1,3 +1,5 @@
+from abc import ABC, abstractmethod
+from collections.abc import Callable
 from typing import ClassVar
 
 import pathway as pw
@@ -23,7 +25,14 @@ def _compact_columns(schema_params: dict) -> dict[str, str]:
     return {**schema_params.get("fields", {}), **tags}
 
 
-class BaseSource:
+def _split_post_transform(
+    raw: pw.Table | tuple[pw.Table, Callable[[pw.Table], pw.Table]],
+) -> tuple[pw.Table, Callable[[pw.Table], pw.Table] | None]:
+    # A compact custom source returns its table together with a post-transform
+    return raw if isinstance(raw, tuple) else (raw, None)
+
+
+class BaseSource(ABC):
     """A streamdaq input source that produces a native ``pw.Table``."""
 
     source_type: ClassVar[str] = ""
@@ -36,21 +45,22 @@ class BaseSource:
             SOURCE_REGISTRY[cls.source_type] = cls
 
     def __init__(self, params: dict) -> None:
-        self.data_type = params.get("data_type", DataFormat.NATIVE)
+        self.data_type = DataFormat(params.get("data_type", DataFormat.NATIVE))
         self.schema_params = params.get("schema", {})
         self.timeout: int | None = params.get("timeout")
         self.connector_params = split_connector_params(params, self.reserved_param_keys)
         self.files_path: str | None = None
 
-    def read_raw(self, schema=None, data_format=None) -> pw.Table:
-        raise NotImplementedError
+    @abstractmethod
+    def read_raw(
+        self, schema=None, data_format=None
+    ) -> pw.Table | tuple[pw.Table, Callable[[pw.Table], pw.Table]]:
+        """The source's table; a compact custom source also returns a post-transform."""
 
     def __call__(self, **kwargs) -> pw.Table:
         if self.data_type == DataFormat.NATIVE:
             return self._read_native()
-        if self.data_type == DataFormat.COMPACT:
-            return self._read_compact()
-        raise ValueError(f"Unknown data_type: {self.data_type}")
+        return self._read_compact()
 
     def _read_native(self) -> pw.Table:
         columns = {
@@ -67,6 +77,10 @@ class BaseSource:
             )
 
         data_format = self._compact_data_format()
+        # Read before sniffing, so a factory error is raised here rather than in the sniffer
+        raw_table, post_transform = _split_post_transform(
+            self.read_raw(schema=EVBSchema, data_format=data_format)
+        )
         if self.schema_params:
             # Fields and tags are both read by name, so they share the "fields" entry
             native_evb_schema = {
@@ -81,14 +95,16 @@ class BaseSource:
             timeout = {"timeout_seconds": self.timeout} if self.timeout is not None else {}
             native_evb_schema = discover_native_evb_schema(
                 get_table_function=Lambda(
-                    lambda: self.read_raw(schema=EVBSchema, data_format=data_format)
+                    lambda: _split_post_transform(
+                        self.read_raw(schema=EVBSchema, data_format=data_format)
+                    )[0]
                 ),
                 files_path=self.files_path,
                 **timeout,
             )
 
-        raw_table = self.read_raw(schema=EVBSchema, data_format=data_format)
-        return convert_raw_evb_to_native_format(raw_table, native_evb_schema)
+        native_table = convert_raw_evb_to_native_format(raw_table, native_evb_schema)
+        return post_transform(native_table) if post_transform else native_table
 
     def _native_data_format(self) -> str | None:
         return None

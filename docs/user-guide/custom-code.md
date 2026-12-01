@@ -52,7 +52,7 @@ Use it with `must_be="IsWithinTolerance"`, in Python or in an API payload.
 
 ## Sources
 
-`@source` registers a function that creates the input table. Its keyword arguments come from the payload's `connector_params`.
+`@source` registers a function that creates the input table. Its keyword arguments come from the payload's `connector_params`, or, without it, from the other params except `data_type`, `schema` and `timeout`, which Stream DaQ uses itself. The decorator's `data_format` decides whether the source is native or compact.
 
 === "Native data"
 
@@ -103,7 +103,7 @@ Use it with `must_be="IsWithinTolerance"`, in Python or in an API payload.
         return raw_table, post_transform
     ```
 
-    The schema is [discovered from the first message](compact-data.md#schema-discovery), which calls your function once more.
+    The schema is [discovered from the first message](compact-data.md#schema-discovery), which calls your function once more. As with the built-in sources, you can [declare it](compact-data.md#declaring-the-schema) with `schema` instead, and set the discovery `timeout`.
 
 ```json title="Using a custom source in a payload"
 "input": {"type": "readings_from_kafka", "params": {"connector_params": {"bootstrap_servers": "localhost:9092", "topic": "readings"}}}
