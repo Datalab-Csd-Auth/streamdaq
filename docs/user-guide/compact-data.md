@@ -25,8 +25,10 @@ Stream DaQ can monitor **compact** IoT messages in the **EVB** (Event Bus) forma
 |---|---|
 | `fields` | The column names. The **first one must be `time`**. |
 | `values` | One list per reading, in the same order as `fields`. The time is in **epoch milliseconds** (13 digits). |
-| `tags` | Text labels that apply to all readings of the measurement, e.g. the plant and unit. |
-| `type` | `Points`, `Report`, `Metadata`, `State`, `Configuration` or `Unknown`. |
+| `tags` | Text labels that apply to all readings of the measurement, e.g. the plant and unit. A measurement without `tags` is still read, with empty tag columns, but is reported as invalid. |
+| `type` | Optional. `Points`, `Report`, `Metadata`, `State`, `Configuration` or `Unknown`. |
+
+Key names are matched regardless of case and surrounding spaces, so `Name`, `FIELDS` or `" fields"` work too.
 
 ## From messages to rows
 
@@ -42,14 +44,30 @@ Each reading in `values` becomes **one row**. The message above becomes:
 
 A message is invalid if, for example, its first field isn't `time`, a reading has a different number of values than there are fields, or a time doesn't have 13 digits.
 
-!!! warning "Fields are matched by position"
-    Values are assigned to columns by their **position**, using the field order discovered from the first message. Producers must always send the fields in the same order.
+Values are assigned to columns by **field name**, so producers can send the fields in any order.
 
 ## Schema discovery
 
 You don't need to describe the columns of compact data: Stream DaQ **discovers them from the first valid message** it receives. It waits up to 20 seconds; if no valid message arrives by then, the task fails with a timeout error. For streams that send less often, raise the wait with the source's `timeout` setting, in seconds.
 
 The discovered columns are fixed from then on. Fields or tags that only appear in later messages don't become columns.
+
+### Declaring the schema
+
+To skip discovery, give the columns in the source's `schema` setting, either flat like native data or with fields and tags apart:
+
+```json
+"schema": {"temperature": "float", "humidity": "float", "plant": "str", "unit_id": "str"}
+```
+
+```json
+"schema": {
+  "fields": {"temperature": "float", "humidity": "float"},
+  "tags": {"plant": "str", "unit_id": "str"}
+}
+```
+
+Leave out `time`: it is always added. Only the listed fields and tags become columns, and tags must be `"str"`.
 
 ## Monitoring EVB data
 

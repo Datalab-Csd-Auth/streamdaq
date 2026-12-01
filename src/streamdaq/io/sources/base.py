@@ -9,6 +9,20 @@ from streamdaq.schema.evb.wrangling import convert_raw_evb_to_native_format
 from streamdaq.utils.picklable import Lambda
 
 
+def _compact_columns(schema_params: dict) -> dict[str, str]:
+    """A declared compact schema as flat columns. It's either flat, like native data, or nested
+    as ``{"fields": {...}, "tags": {...}}``."""
+    if not (
+        schema_params.keys() <= {"fields", "tags"}
+        and all(isinstance(columns, dict) for columns in schema_params.values())
+    ):
+        return schema_params
+    tags = schema_params.get("tags", {})
+    if not_str := [tag for tag, dtype_str in tags.items() if dtype_str != "str"]:
+        raise ValueError(f"EVB tags are text, so declare them as 'str': {not_str}.")
+    return {**schema_params.get("fields", {}), **tags}
+
+
 class BaseSource:
     """A streamdaq input source that produces a native ``pw.Table``."""
 
@@ -54,10 +68,14 @@ class BaseSource:
 
         data_format = self._compact_data_format()
         if self.schema_params:
-            native_evb_schema = tuple(
-                (column, DTYPE_STR_TO_DTYPE[dtype_str])
-                for column, dtype_str in self.schema_params.items()
-            )
+            # Fields and tags are both read by name, so they share the "fields" entry
+            native_evb_schema = {
+                "fields": tuple(
+                    (column, DTYPE_STR_TO_DTYPE[dtype_str])
+                    for column, dtype_str in _compact_columns(self.schema_params).items()
+                ),
+                "tags": (),
+            }
         else:
             # Unset, the sniffer's own default applies
             timeout = {"timeout_seconds": self.timeout} if self.timeout is not None else {}
