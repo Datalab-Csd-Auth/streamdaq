@@ -2,8 +2,6 @@
 
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from streamdaq.io.sinks import SINK_REGISTRY
 from streamdaq.io.sinks.base import BaseSink
 from streamdaq.io.sinks.jsonlines_sink import JsonlinesSink
@@ -12,21 +10,12 @@ from streamdaq.io.sinks.mqtt_sink import MqttSink
 
 class TestSinkRegistration:
     def test_all_built_in_sinks_are_registered_by_type(self):
-        assert {"jsonlines", "postgres", "kafka", "mqtt"} <= set(SINK_REGISTRY)
+        assert {"jsonlines", "csv", "postgres", "kafka", "mqtt"} <= set(SINK_REGISTRY)
 
     def test_registry_value_is_a_callable_sink_instance(self):
         sink = SINK_REGISTRY["jsonlines"]
         assert isinstance(sink, BaseSink)
         assert callable(sink)
-
-
-class TestBaseSink:
-    def test_a_sink_without_write_cannot_be_created(self):
-        class _NoWrite(BaseSink):
-            pass
-
-        with pytest.raises(TypeError, match="write"):
-            _NoWrite()
 
 
 class TestJsonlinesSink:

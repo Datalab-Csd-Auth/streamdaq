@@ -33,7 +33,8 @@ def _evb_native_schema_sniff_worker(
     def on_change(key: pw.Pointer, row: dict, time: int, is_addition: bool) -> None:
         try:
             evb = ValidatableEVBSchema(
-                **Transform.to_pydantic_validatable(row[EVBKeyNames.MEASUREMENTS])
+                **Transform.to_pydantic_validatable(row[EVBKeyNames.MEASUREMENTS]),
+                strict=True,
             )
         except ValidationError:
             # Invalid message, wait for the next one
@@ -57,10 +58,10 @@ def _evb_native_schema_sniff_worker(
 def discover_native_evb_schema(
     *,
     get_table_function: Callable[[], pw.Table],
-    timeout_seconds: int = 20,
+    timeout_seconds: int = 10,
     graceful_wait_seconds: int = 3,
     files_path: str | None = None,
-) -> dict[str, tuple[tuple[str, type], ...]]:
+) -> tuple[tuple[str, type]]:
 
     schema_queue = multiprocessing.Queue()
     get_table_function_payload = dill.dumps(get_table_function)
