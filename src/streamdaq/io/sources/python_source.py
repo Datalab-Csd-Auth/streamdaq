@@ -11,7 +11,6 @@ class PythonConnectorSource(BaseSource):
     reserved_param_keys: ClassVar[tuple[str, ...]] = (
         "data_type",
         "schema",
-        "timeout",
         "module",
         "class_name",
     )

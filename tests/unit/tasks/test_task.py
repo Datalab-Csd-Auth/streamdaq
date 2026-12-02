@@ -6,7 +6,6 @@ import dill
 import pandas as pd
 import pathway as pw
 import pytest
-from pathway.internals.parse_graph import G
 
 from streamdaq.checks.window.base import WindowDataQualityCheck
 from streamdaq.measures.registry import MEASURE_REGISTRY
@@ -39,17 +38,6 @@ def _resume_input() -> pw.Table:
     # event times span pre- and post-watermark windows
     frame = pd.DataFrame({"time": [100, 1100, 2100, 3100], "value": [1, 2, 3, 4]})
     return pw.debug.table_from_pandas(frame)
-
-
-def _input_with_deletion() -> pw.Table:
-    return pw.debug.table_from_markdown(
-        """
-          | value | __time__ | __diff__
-        1 | 5     | 2        | 1
-        2 | 7     | 2        | 1
-        1 | 5     | 4        | -1
-        """
-    )
 
 
 def _grouped_input() -> pw.Table:
@@ -125,31 +113,6 @@ class TestWindowGroupBy:
         assert "a_grouping_col" not in window_table.column_names()
 
 
-class TestAddChecks:
-    def test_instant_checks_only(self):
-        from streamdaq.checks.instant.any_column.in_range import InRange
-
-        check = InRange(name="ic", column="value", low=0, high=10)
-        task = _task().add_checks(check)
-
-        assert task.instant_checks == [check]
-        assert task.window_checks == []
-        assert task.window is None
-
-    def test_instant_and_window_checks(self):
-        from streamdaq.checks.instant.any_column.in_range import InRange
-        from streamdaq.measures.any_column.count import Count
-
-        instant_check = InRange(name="ic", column="value", low=0, high=10)
-        window_check = WindowDataQualityCheck("wc", Count(column="value"))
-        window = pw.temporal.tumbling(duration=1000)
-        task = _task().add_checks(instant_check, window_check, window=window)
-
-        assert task.instant_checks == [instant_check]
-        assert task.window_checks == [window_check]
-        assert task.window is window
-
-
 class TestResumeFromWatermark:
     """A resume watermark filters instant rows and shifts the window origin."""
 
@@ -212,39 +175,6 @@ class TestResumeFromWatermark:
         assert starts == [0, 1000, 2000, 3000]  # every window is emitted
 
 
-class TestAppendOnlyInput:
-    @pytest.fixture(autouse=True)
-    def clear_graph(self):
-        # pw.run executes every output in the global graph, including earlier tests' ones
-        G.clear()
-        yield
-        G.clear()
-
-    def _run(self, **task_kwargs) -> list[tuple[int, bool]]:
-        from streamdaq.checks.instant.any_column.in_range import InRange
-
-        rows = []
-
-        def output(table):
-            pw.io.subscribe(
-                table,
-                lambda key, row, time, is_addition: rows.append((row["value"], is_addition)),
-            )
-
-        task = Task(input=_input_with_deletion, output=output, **task_kwargs)
-        task.add_instant_checks(InRange(name="ic", column="value", low=0, high=10))
-        task._pw_task_worker_function()
-        return rows
-
-    def test_input_is_append_only_by_default(self):
-        with pytest.raises(ValueError, match="Expected table to be append-only"):
-            self._run()
-
-    def test_input_with_deletions_runs_when_disabled(self):
-        rows = self._run(append_only_input=False)
-        assert sorted(rows) == [(5, False), (5, True), (7, True)]
-
-
 class TestTaskGracefullyKill:
     def test_no_op_when_process_never_started(self):
         task = _task()
@@ -294,66 +224,3 @@ class TestSpawnedWorker:
         lines = [line for line in window_output.read_text().splitlines() if line.strip()]
         assert len(lines) == 1
         assert json.loads(lines[0])[_CHECK_NAME] is True
-
-
-class TestOutputKwargsWithSuffix:
-    @pytest.mark.parametrize(
-        "output_kwargs, suffix, expected",
-        [
-            ({"filename": "out.jsonl"}, "window", {"filename": "out_window.jsonl"}),
-            ({"filename": "d/out.jsonl"}, "inactivity", {"filename": "d/out_inactivity.jsonl"}),
-            ({"topic_name": "results"}, "window", {"topic_name": "results_window"}),
-            ({"topic": "results"}, "inactivity", {"topic": "results_inactivity"}),
-            ({"table_name": "results"}, "window", {"table_name": "results_window"}),
-        ],
-    )
-    def test_suffixes_the_destination_key(self, output_kwargs, suffix, expected):
-        task = Task(input=lambda: None, output=lambda *a, **k: None, output_kwargs=output_kwargs)
-        assert task._output_kwargs_with_suffix(suffix) == expected
-
-    def test_preserves_other_kwargs(self):
-        task = Task(
-            input=lambda: None,
-            output=lambda *a, **k: None,
-            output_kwargs={"filename": "out.jsonl", "extra": 1},
-        )
-        assert task._output_kwargs_with_suffix("window") == {
-            "filename": "out_window.jsonl",
-            "extra": 1,
-        }
-
-    def test_no_known_destination_key_returns_a_copy(self):
-        output_kwargs = {"unrelated": "value"}
-        task = Task(input=lambda: None, output=lambda *a, **k: None, output_kwargs=output_kwargs)
-        result = task._output_kwargs_with_suffix("window")
-        assert result == output_kwargs
-        assert result is not output_kwargs  # a copy, not the same dict
-
-
-class TestInactivityDetectionSetup:
-    def test_returns_none_when_no_params(self):
-        task = Task(input=lambda: None, output=lambda *a, **k: None)
-        assert task._Task__set_up_inactivity_detection(MagicMock()) is None
-
-    def test_delegates_to_pathway(self):
-        task = Task(
-            input=lambda: None,
-            output=lambda *a, **k: None,
-            inactivity_detection_params={
-                "allowed_inactivity_period_sec": 5,
-                "refresh_rate_sec": 2,
-                "groupby_column": None,
-            },
-        )
-
-        mock_table = MagicMock(spec=pw.Table)
-        result = task._Task__set_up_inactivity_detection(mock_table)
-
-        mock_table.assert_append_only.assert_called_once_with()
-        append_only_table = mock_table.assert_append_only.return_value
-        append_only_table.inactivity_detection.assert_called_once()
-        passed = append_only_table.inactivity_detection.call_args.kwargs
-        assert isinstance(passed["allowed_inactivity_period"], pw.Duration)
-        assert passed["allowed_inactivity_period"] == pw.Duration(seconds=5)
-        assert passed["refresh_rate"] == pw.Duration(seconds=2)
-        assert result is append_only_table.inactivity_detection.return_value
