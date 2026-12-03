@@ -1,5 +1,4 @@
 import re
-from fnmatch import fnmatchcase
 from types import MappingProxyType
 from typing import Any, Literal
 
@@ -123,11 +122,7 @@ def _types(types_or_groups: list[str]) -> set[str]:
 
 
 def _matches(rule: PolicyRule, violation: Violation) -> bool:
-    if rule.name is not None:
-        patterns = [rule.name] if isinstance(rule.name, str) else rule.name
-        if not any(fnmatchcase(violation.field, pattern) for pattern in patterns):
-            return False
-    if rule.name_regex is not None and not re.fullmatch(rule.name_regex, violation.field):
+    if rule.name is not None and not re.fullmatch(rule.name, violation.field):
         return False
     if rule.expected is not None and violation.expected_type not in _types(rule.expected):
         return False

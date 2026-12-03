@@ -27,9 +27,9 @@ TYPE_GROUPS: dict[str, tuple[str, ...]] = {
 }
 # The rule conditions each evolvable kind accepts
 _KIND_CONDITIONS: dict[str, tuple[str, ...]] = {
-    "missing": ("name", "name_regex", "expected"),
-    "unexpected": ("name", "name_regex", "observed"),
-    "type_mismatch": ("name", "name_regex", "expected", "observed"),
+    "missing": ("name", "expected"),
+    "unexpected": ("name", "observed"),
+    "type_mismatch": ("name", "expected", "observed"),
 }
 
 
@@ -50,23 +50,24 @@ class AlertConfig(BaseModel):
 class PolicyRule(BaseModel):
     """One evolution rule. All given conditions must match; exactly one decision is given."""
 
-    name: str | list[str] | None = None
-    name_regex: str | None = None
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = None  # full-match regex
     expected: list[str] | None = None
     observed: list[str] | None = None
     action: Literal["evolve", "deny"] | None = None
     custom: str | None = None
     label: str | None = None
 
-    @field_validator("name_regex")
+    @field_validator("name")
     @classmethod
-    def validate_regex(cls, name_regex: str | None) -> str | None:
-        if name_regex is not None:
+    def validate_regex(cls, name: str | None) -> str | None:
+        if name is not None:
             try:
-                re.compile(name_regex)
+                re.compile(name)
             except re.error as error:
-                raise ValueError(f"Invalid name_regex {name_regex!r}: {error}.") from error
-        return name_regex
+                raise ValueError(f"Invalid name regex {name!r}: {error}.") from error
+        return name
 
     @field_validator("expected", "observed")
     @classmethod
@@ -83,8 +84,6 @@ class PolicyRule(BaseModel):
     def validate_rule(self) -> "PolicyRule":
         if (self.action is None) == (self.custom is None):
             raise ValueError("A policy rule needs exactly one of 'action' and 'custom'.")
-        if self.name is not None and self.name_regex is not None:
-            raise ValueError("A policy rule can't have both 'name' and 'name_regex'.")
         return self
 
 
@@ -141,7 +140,7 @@ class SchemaConfig(BaseModel):
                 evolvable = [f"on_{name}" for name in EVOLVABLE_KINDS]
                 raise ValueError(f"'{key}' can't evolve; only {evolvable} can.")
             for rule in config.evolve.policies:
-                for condition in ("name", "name_regex", "expected", "observed"):
+                for condition in ("name", "expected", "observed"):
                     if getattr(rule, condition) is not None:
                         if condition not in _KIND_CONDITIONS[kind]:
                             raise ValueError(f"Condition '{condition}' doesn't apply to '{key}'.")
