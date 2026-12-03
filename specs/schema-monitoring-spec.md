@@ -47,7 +47,7 @@ Schema settings live in their own section, `schema_config`:
       "alert": {"how_many": 10, "reset": "on_evolution"},
       "evolve": {
         "after_n": 100,
-        "policies": [{"name": "debug_*", "action": "evolve"}]
+        "policies": [{"name": "debug_.*", "action": "evolve"}]
       }
     },
     "on_unexpected": {
@@ -55,8 +55,8 @@ Schema settings live in their own section, `schema_config`:
       "evolve": {
         "after_n": 3,
         "policies": [
-          {"name": "sensor_secret_*", "action": "deny"},
-          {"name": "sensor_*", "observed": ["numeric"], "action": "evolve"},
+          {"name": "sensor_secret_.*", "action": "deny"},
+          {"name": "sensor_.*", "observed": ["numeric"], "action": "evolve"},
           {"custom": "max_50_fields"}
         ]
       }
@@ -105,8 +105,6 @@ Task(..., schema_config=SchemaConfig(schema={...}, sniff={"first_n": 50}, on_vio
 
 Each entry in `on_violations` has an `alert` section and, for `on_missing`, `on_unexpected` and `on_type_mismatch` only, an optional `evolve` section. An `evolve` section under any other key is rejected when the task is created.
 
-The `on_` keys name the settings; alerts, counters and custom policies keep the plain kind (`"kind": "missing"`).
-
 **`alert`** (default: `{"how_many": 0, "reset": "on_evolution"}`):
 
 | Setting | Default | Meaning |
@@ -116,7 +114,7 @@ The `on_` keys name the settings; alerts, counters and custom policies keep the 
 
 `"alert": false` disables alerts for that kind.
 
-**`evolve`** (default: absent, so the kind never evolves):
+**`evolve`** (default: absent, so the schema error never evolves):
 
 | Setting | Required | Meaning |
 |---|---|---|
@@ -184,11 +182,11 @@ The two steps must agree. If the detailed check finds no issue in a record the f
 
 Every record pays for one Python UDF call, so its output is kept cheap for Pathway to convert:
 
-- The UDF returns a **typed tuple**, not `pw.Json`: one element per contract field in contract order (`T | None`), plus a last element with the issues encoded as a JSON string (`None` for valid records).
-- Valid rows (`tup[-1]` is `None`) are projected with native tuple indexing, `pw.unwrap(pw.this.tup[i])` for required fields, so projection runs in Pathway's engine.
+- The UDF returns a **typed tuple**: one element per contract field in contract order (`T | None`), plus a last element with the issues encoded as a JSON string (`None` for valid records).
+- Valid rows are projected with native tuple indexing, `pw.unwrap(pw.this.tup[i])` for required fields, so projection runs in Pathway's engine.
 - Only bad rows go through a second small UDF that turns the issues string into the alert's `pw.Json`.
 
-Measured on Pathway 0.32.1 (500,000 rows of 6 fields from a file, one machine, totals including reading and startup):
+Measured on Pathway (500,000 rows of 6 fields from a file, one machine, totals including reading and startup):
 
 | Pipeline | ns/row |
 |---|---|
@@ -199,21 +197,7 @@ Measured on Pathway 0.32.1 (500,000 rows of 6 fields from a file, one machine, t
 | msgspec UDF returning `pw.Json` (no projection yet) | ~12,300 |
 
 The UDF call itself costs about 2 µs per row, several times the msgspec decode (~0.3 µs). Returning `pw.Json` adds about 7 µs more per row, which is why valid rows never go through it.
-- **Records with violations are excluded from the checks**, whatever their alert settings.
-- Compact (EVB) records are first flattened by name (each message's `fields` zipped with each `values` row, plus the tags). EVB keys are matched regardless of case and surrounding spaces. Compact contracts always have a required `time` field of type `int`. The flattened rows are already Python objects, so the fast check uses `msgspec.convert(row, type=...)` with the same struct; the detailed check is unchanged.
-- `NaN`, `Infinity` and non-JSON input raise `msgspec.DecodeError` and are reported as `malformed`.
-- An integer outside the 64-bit range in an `int` field fails the fast check, and the detailed check reports a `type_mismatch` with `got: "bigint"`. `bigint` only appears in alerts; it's not a contract type, so it never evolves.
-
-### Supported sources
-
-| Source | One input path and schema monitoring |
-|---|---|
-| JSON Lines, Kafka, MQTT (native and compact) | ✅ |
-| Custom `@source` (native and compact) | ✅ The function returns the raw messages in a `data` column; a compact one also returns a `post_transform`, applied to the valid rows. A typed table is rejected with a clear error. |
-| Python connector, compact data | ✅ The EVB messages are turned back into JSON text. |
-| Python connector, native data | ❌ The connector class types its rows; used as they are read. |
-| Parquet | ❌ Typed columns, not JSON; used as they are read. |
-| A plain function as `input=` (Python API) | ❌ Its table is used as it is. Schema monitoring raises a `ValueError` when the task is created. |
+- **Records with violations are excluded from the checks**, whatever their alert settings. (This might need to change after discussion - for example if the schema error has nothing to do with the dowstream instant and window checks.)
 
 ## Alerts and outputs
 
@@ -237,7 +221,6 @@ Each violating record produces at most one alert, listing its issues:
 | `TaskOutput.valid_only` | rows where every check passed | `_window` suffix | — |
 | `TaskOutput.errors_only` | rows where a check failed | `_window` suffix | `_schema_alerts` suffix |
 
-- Window rows are judged only by window checks that have a `must_be`.
 - When `schema_config` is present, `_streamdaq_metadata` gains `contract_version`.
 
 ## Sniffing
@@ -279,8 +262,7 @@ A violation stopped by a guard stays an alert.
 ```python
 class PolicyRule(BaseModel):
     # Conditions: all given conditions must match (AND). An omitted condition matches everything.
-    name: str | list[str] | None = None          # glob(s), e.g. "sensor_*"; a list means any of them
-    name_regex: str | None = None                # full-match regex; not together with `name`
+    name: str | None = None                      # full-match regex, e.g. "sensor_.*" or "(temp|hum)_[0-9]+"
     expected: list[TypeOrGroup] | None = None    # the contract's type for the field
     observed: list[TypeOrGroup] | None = None    # the type that actually arrived
 
@@ -298,11 +280,11 @@ Conditions that don't apply to a kind are rejected when the task is created:
 
 | Condition | `missing` | `unexpected` | `type_mismatch` |
 |---|---|---|---|
-| `name`, `name_regex` | ✅ | ✅ | ✅ |
+| `name` | ✅ | ✅ | ✅ |
 | `expected` | ✅ | ❌ | ✅ |
 | `observed` | ❌ | ✅ | ✅ |
 
-Also rejected at creation: a rule with both or neither of `action` and `custom`; `name` together with `name_regex`; an invalid regex; an unknown type or group. Unknown `custom` names are rejected under `streamdaq serve`, where custom policies are loaded.
+Also rejected at creation: a rule with both or neither of `action` and `custom`; an invalid `name` regex; an unknown key; an unknown type or group. Unknown `custom` names are rejected under `streamdaq serve`, where custom policies are loaded.
 
 ### When decisions are made
 
@@ -362,7 +344,6 @@ A policy only answers "evolve or not". It can't change the contract; changes go 
 
 ## Out of scope / follow-ups
 
-- **Plain functions as `input=`:** run them on the one input path too, so the Python API can use schema monitoring without a source class.
 - **Evolution events:** reporting each evolution in an output whose shape doesn't break alert consumers.
 - **Suppression visibility:** exposing `how_many` counters through the API.
 - **Persistent `how_many` counters** across restarts.
