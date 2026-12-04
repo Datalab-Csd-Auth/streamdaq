@@ -1,8 +1,8 @@
-"""Validates compact (EVB) messages from MQTT against a hybrid schema contract.
+"""Validates compact (EVB) messages from MQTT against a sniffed schema contract.
 
 Uses the MQTT broker and producers of the `evb-mqtt` project, in the same parent folder as this
-repository (`../evb-mqtt` from the repository root). The schema declares `time` and the `plant`
-and `unit_id` tags; sniffing adds the numeric fields of the first 5 valid messages. Results go to
+repository (`../evb-mqtt` from the repository root). The schema is sniffed from the first 5
+valid messages: `time`, the numeric fields and the `plant` and `unit_id` tags. Results go to
 `mqtt_evb_window.jsonl` and schema errors to `mqtt_evb_schema_alerts.jsonl`.
 
 Usage: python python_mqtt_evb.py   (Ctrl+C to stop)
@@ -29,10 +29,7 @@ def main():
         output=pw.io.jsonlines.write,
         output_kwargs={"filename": "mqtt_evb.jsonl"},
         windowby_column="time",
-        schema_config=SchemaConfig(
-            schema={"time": "int", "plant": "str", "unit_id": "str"},
-            sniff={"first_n": 5},
-        ),
+        schema_config=SchemaConfig(sniff={"first_n": 5}),
     )
     task.add_window_checks(
         WindowDataQualityCheck("messages", Count("time"), ">= 5"),

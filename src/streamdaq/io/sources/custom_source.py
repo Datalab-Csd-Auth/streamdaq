@@ -47,6 +47,10 @@ class CustomSource(BaseSource):
             )
         return result
 
+    def __call__(self, **kwargs) -> pw.Table:
+        # The factory returns raw messages, so even native data is parsed by Stream DaQ
+        return self.read_parsed()
+
 
 def build_custom_input(factory: Callable[..., Any], data_format: str) -> Callable[[dict], Any]:
     """Builds the param-taking source factory that the engine invokes for a custom source."""

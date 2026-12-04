@@ -9,6 +9,7 @@ import pytest
 
 from streamdaq.io.sources import SOURCE_REGISTRY
 from streamdaq.io.sources.base import BaseSource
+from streamdaq.io.sources.jsonlines_source import JsonlinesSource
 from streamdaq.io.sources.kafka_source import KafkaSource
 from streamdaq.io.sources.mqtt_source import MqttSource
 from streamdaq.io.sources.parquet_source import ParquetSource
@@ -136,7 +137,8 @@ class _RawSource(BaseSource):
 
 
 def _rows(params: dict) -> list[dict]:
-    table = _RawSource(params)()
+    # The raw path: compact data, custom sources and schema monitoring parse messages this way
+    table = _RawSource(params).read_parsed()
     return pw.debug.table_to_pandas(table).to_dict("records")
 
 
@@ -187,6 +189,72 @@ class TestNativeMessages:
             mock_discover.return_value = SchemaContract.from_schema_params({"reading": "int"})
             rows = _rows({"messages": [{"reading": 1, "temp": 20.5}]})
         assert rows == [{"reading": 1}]
+
+
+class TestTypedNativeRead:
+    """Native data without schema monitoring is parsed by the connector, with a Pathway schema."""
+
+    @staticmethod
+    def _read(tmp_path, schema: dict, messages: list) -> list[dict]:
+        path = tmp_path / "data.jsonl"
+        path.write_text(
+            "".join((m if isinstance(m, str) else json.dumps(m)) + "\n" for m in messages)
+        )
+        source = JsonlinesSource({"path": str(path), "mode": "static", "schema": schema})
+        return pw.debug.table_to_pandas(source(), include_id=False).to_dict("records")
+
+    def test_declared_schema_gives_typed_columns(self, tmp_path):
+        rows = self._read(
+            tmp_path,
+            {"reading": "int", "temp": "float", "unit": "str"},
+            [{"reading": 1, "temp": 20.5, "unit": "u1"}],
+        )
+        assert rows == [{"reading": 1, "temp": 20.5, "unit": "u1"}]
+
+    def test_nonconforming_messages_are_dropped(self, tmp_path):
+        rows = self._read(
+            tmp_path,
+            {"reading": "int", "temp": "float"},
+            [
+                {"reading": 1, "temp": 20.5},
+                {"reading": 2},  # missing
+                {"reading": 3, "temp": None},  # null
+                {"reading": 4, "temp": "hot"},  # wrong type
+                "this is not json",
+            ],
+        )
+        assert rows == [{"reading": 1, "temp": 20.5}]
+
+    def test_optional_and_nullable_fields_may_be_none(self, tmp_path):
+        schema = {
+            "reading": "int",
+            "temp": {"type": "float", "required": False},
+            "unit": {"type": "str", "nullable": True},
+        }
+        rows = self._read(tmp_path, schema, [{"reading": 1, "unit": None}])
+        assert rows == [{"reading": 1, "temp": None, "unit": None}]
+
+    def test_without_a_schema_it_fails(self):
+        with pytest.raises(ValueError, match="needs a 'schema' when schema monitoring is off"):
+            MqttSource({"uri": "mqtt://b/t"})()
+
+    def test_mqtt_reads_json_with_the_schema(self):
+        source = MqttSource({"uri": "mqtt://b/t", "schema": {"x": "int"}})
+        with patch("streamdaq.io.sources.mqtt_source.pw.io.mqtt.read") as mock_read:
+            source()
+            call = mock_read.call_args.kwargs
+            assert call["format"] == "json"
+            assert call["schema"].column_names() == ["x"]
+            assert "client_id=streamdaq_reader_" in call["uri"]
+
+    def test_kafka_reads_json_with_the_schema(self):
+        source = KafkaSource({"topic": "t", "schema": {"x": "int"}})
+        with patch("streamdaq.io.sources.kafka_source.pw.io.kafka.read") as mock_read:
+            source()
+            call = mock_read.call_args.kwargs
+            assert call["format"] == "json"
+            assert call["schema"].column_names() == ["x"]
+            assert call["rdkafka_settings"]["group.id"].startswith("streamdaq_reader_")
 
 
 class TestCompactMessages:

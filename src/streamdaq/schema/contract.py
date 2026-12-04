@@ -76,21 +76,6 @@ class SchemaContract(BaseModel):
         }
         return cls(fields=fields)
 
-    def merge(self, sniffed: "SchemaContract") -> tuple["SchemaContract", list[str]]:
-        """Adds the sniffed fields to the declared ones, which win. Returns the conflicts too."""
-        fields = dict(sniffed.fields)
-        conflicts = []
-        for name, declared in self.fields.items():
-            if name in sniffed.fields:
-                sniffed_type = sniffed.fields[name].type
-                if merge_types([declared.type, sniffed_type]) != declared.type:
-                    conflicts.append(
-                        f"Field '{name}' is declared as '{declared.type}' but was sniffed as "
-                        f"'{sniffed_type}'; the declared type is used."
-                    )
-            fields[name] = declared
-        return SchemaContract(fields=fields), conflicts
-
     def require(self, columns: Iterable[str]) -> None:
         """Marks the given columns as required. They must be in the contract."""
         for column in columns:

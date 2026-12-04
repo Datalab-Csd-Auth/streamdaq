@@ -63,7 +63,7 @@ class Task:
     watermark_path: str | None = None
     version: int = 1
     schema_config: SchemaConfig | None = None
-    contract: SchemaContract | None = None  # resolved by the session before the task starts
+    running_contract: SchemaContract | None = None  # resolved by the session before the task starts
 
     def __post_init__(self):
         self.instant_table: pw.Table | None = None
@@ -83,8 +83,8 @@ class Task:
         if self.schema_config.schema_:
             # It replaces the input's `schema` param, kept for older payloads
             self.input.schema_params = self.schema_config.schema_
-        if not self.input.schema_params and not self.schema_config.sniff:
-            raise ValueError("Schema checks need a 'schema', 'sniff' enabled, or both.")
+        if bool(self.input.schema_params) == bool(self.schema_config.sniff):
+            raise ValueError("Schema checks need either a 'schema' or 'sniff' enabled, not both.")
 
     def add_instant_checks(self, *instant_checks: InstantDataQualityCheck) -> Self:
         for instant_check in instant_checks:
@@ -120,17 +120,13 @@ class Task:
             return
         gracefully_kill(self._pw_process, timeout_seconds)
 
-    def build_contract(self) -> tuple[SchemaContract, list[str]]:
-        """The declared, sniffed or hybrid contract, and any declared/sniffed type conflicts."""
-        contract = SchemaContract.from_schema_params(self.input.schema_params)
-        conflicts = []
+    def build_contract(self) -> SchemaContract:
+        """The declared or the sniffed contract."""
         if self.schema_config.sniff:
-            sniffed = self.input.sniff(self.schema_config.sniff)
-            if contract.fields:
-                contract, conflicts = contract.merge(sniffed)
-            else:
-                contract = sniffed
-        return self.input.with_time(contract), conflicts
+            contract = self.input.sniff(self.schema_config.sniff)
+        else:
+            contract = SchemaContract.from_schema_params(self.input.schema_params)
+        return self.input.with_time(contract)
 
     def referenced_columns(self) -> set[str]:
         """The columns the checks, the windowing and the grouping use."""
@@ -163,7 +159,7 @@ class Task:
             self._resume_window_watermark = watermark_store.read_window_watermark()
 
         if self.schema_config is not None:
-            table, alerts_table = self.__read_monitored()
+            table, alerts_table = self.__read_with_schema_monitoring()
         else:
             table, alerts_table = self.input(**self.input_kwargs), None
         if self.append_only_input:
@@ -293,13 +289,13 @@ class Task:
         }
         return input_table.assert_append_only().inactivity_detection(**kwargs)
 
-    def __read_monitored(self) -> tuple[pw.Table, pw.Table]:
+    def __read_with_schema_monitoring(self) -> tuple[pw.Table, pw.Table]:
         """Reads the raw input and validates it against the contract.
 
         Returns the valid rows as typed columns and the schema alerts. Records with violations
         only become alerts; they never reach the checks.
         """
-        source, contract = self.input, self.contract
+        source, contract = self.input, self.running_contract
         reporter = None
         if self._violations_queue is not None:
             reporter = ViolationReporter(
@@ -386,8 +382,8 @@ class Task:
     def __add_streamdaq_metadata(self, table: pw.Table) -> pw.Table:
         if self.include_streamdaq_metadata:
             metadata = {"task_name": self.name, "task_version": self.version}
-            if self.contract is not None:
-                metadata["contract_version"] = self.contract.version
+            if self.running_contract is not None:
+                metadata["contract_version"] = self.running_contract.version
             return table.with_columns(_streamdaq_metadata=pw.Json(metadata))
         return table
 

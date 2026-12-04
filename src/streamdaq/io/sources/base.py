@@ -5,7 +5,7 @@ from typing import ClassVar
 import pathway as pw
 
 from streamdaq.io.sources.registry import SOURCE_REGISTRY
-from streamdaq.io.utils import DataFormat, split_connector_params
+from streamdaq.io.utils import DTYPE_STR_TO_DTYPE, DataFormat, split_connector_params
 from streamdaq.schema.config import SchemaConfig, SniffConfig
 from streamdaq.schema.contract import FieldSpec, SchemaContract
 from streamdaq.schema.sniffer import discover_schema, evb_records, json_records
@@ -37,8 +37,9 @@ def _split_post_transform(
 
 
 class BaseSource(ABC):
-    """A streamdaq input source. It reads every message as raw JSON text, and Stream DaQ turns
-    the messages into typed columns, the same way for native and compact data."""
+    """A streamdaq input source. With schema monitoring, and for compact data, it reads every
+    message as raw JSON text and Stream DaQ turns the messages into typed columns. Native data
+    without schema monitoring is read with a typed Pathway schema."""
 
     source_type: ClassVar[str] = ""
     supports_compact: ClassVar[bool] = True
@@ -71,7 +72,32 @@ class BaseSource(ABC):
         """Every message as one row, with its raw JSON text in a ``data`` column. A compact custom
         source also returns a post-transform."""
 
+    def read_typed(self, schema: type[pw.Schema]) -> pw.Table:
+        """Native data as typed columns, parsed by the connector itself."""
+        raise NotImplementedError(f"The '{self.source_type}' source has no typed read.")
+
+    def typed_schema(self) -> type[pw.Schema]:
+        """The declared schema as a Pathway schema; an optional or nullable field may be None."""
+        if not self.schema_params:
+            raise ValueError(
+                f"The '{self.source_type}' source needs a 'schema' when schema monitoring is off."
+            )
+        columns = {}
+        for name, spec in SchemaContract.from_schema_params(self.schema_params).fields.items():
+            dtype = DTYPE_STR_TO_DTYPE[spec.type]
+            if spec.required and not spec.nullable:
+                columns[name] = pw.column_definition(dtype=dtype)
+            else:
+                columns[name] = pw.column_definition(dtype=dtype | None, default_value=None)
+        return pw.schema_builder(columns)
+
     def __call__(self, **kwargs) -> pw.Table:
+        if self.data_type == DataFormat.NATIVE:
+            return self.read_typed(self.typed_schema())
+        return self.read_parsed()
+
+    def read_parsed(self) -> pw.Table:
+        """The raw messages, parsed by Stream DaQ against the declared or sniffed contract."""
         # Read before sniffing, so a factory error is raised here rather than in the sniffer
         raw = self.read_raw()
         # Without schema monitoring, extra fields are left out and nonconforming records dropped

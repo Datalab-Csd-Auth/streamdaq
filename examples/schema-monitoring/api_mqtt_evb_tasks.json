@@ -47,11 +47,6 @@
       ]
     },
     "schema_config": {
-      "schema": {
-        "time": "int",
-        "plant": "str",
-        "unit_id": "str"
-      },
       "sniff": {
         "first_n": 5
       },

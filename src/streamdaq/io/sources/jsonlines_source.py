@@ -16,3 +16,6 @@ class JsonlinesSource(BaseSource):
 
     def read_raw(self) -> pw.Table:
         return pw.io.plaintext.read(mode=self.mode, **self.connector_params)
+
+    def read_typed(self, schema: type[pw.Schema]) -> pw.Table:
+        return pw.io.jsonlines.read(schema=schema, mode=self.mode, **self.connector_params)

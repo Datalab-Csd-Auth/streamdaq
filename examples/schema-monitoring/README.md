@@ -86,8 +86,8 @@ folder as this repository (`../evb-mqtt` from the repository root). Its
 static producer publishes valid EVB messages to `evb/data` every second, always with the same 15
 numeric fields (`lonely_rhino`, `hyped_koala`, ...) and the `plant` and `unit_id` tags.
 
-The task uses a **hybrid** contract: it declares `time`, `plant` and `unit_id`, and sniffs the
-numeric fields from the first 5 valid records.
+The task sniffs its contract from the first 5 valid records: `time`, the numeric fields and the
+`plant` and `unit_id` tags.
 
 ```bash
 docker compose -f ../../../evb-mqtt/docker-compose.yml up -d mqtt-broker producer

@@ -5,7 +5,7 @@ from typing import ClassVar
 import pathway as pw
 
 from streamdaq.io.sources.base import BaseSource
-from streamdaq.io.utils import DTYPE_STR_TO_DTYPE, DataFormat
+from streamdaq.io.utils import DataFormat
 from streamdaq.schema.evb import EVBSchema
 
 
@@ -33,23 +33,14 @@ class PythonConnectorSource(BaseSource):
         self.class_name = params["class_name"]
 
     def read_raw(self) -> pw.Table:
-        module = importlib.import_module(self.module)
-        subject_class = getattr(module, self.class_name)
-        subject = subject_class(**self.connector_params)
-        if self.data_type == DataFormat.COMPACT:
-            table = pw.io.python.read(subject, schema=EVBSchema)
-            return table.select(
-                data=pw.apply_with_type(_evb_message_json, str, pw.this.measurements)
-            )
-        columns = {
-            column: pw.column_definition(dtype=DTYPE_STR_TO_DTYPE[dtype_str])
-            for column, dtype_str in self.schema_params.items()
-        }
-        if columns:
-            return pw.io.python.read(subject, schema=pw.schema_builder(columns))
-        return pw.io.python.read(subject)
+        if self.data_type == DataFormat.NATIVE:
+            return self.read_typed(self.typed_schema())
+        table = pw.io.python.read(self._subject(), schema=EVBSchema)
+        return table.select(data=pw.apply_with_type(_evb_message_json, str, pw.this.measurements))
 
-    def __call__(self, **kwargs) -> pw.Table:
-        if self.data_type == DataFormat.COMPACT:
-            return super().__call__(**kwargs)
-        return self.read_raw()
+    def read_typed(self, schema: type[pw.Schema]) -> pw.Table:
+        return pw.io.python.read(self._subject(), schema=schema)
+
+    def _subject(self) -> pw.io.python.ConnectorSubject:
+        subject_class = getattr(importlib.import_module(self.module), self.class_name)
+        return subject_class(**self.connector_params)

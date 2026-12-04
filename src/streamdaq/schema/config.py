@@ -104,7 +104,7 @@ class SchemaConfig(BaseModel):
 
     schema: the declared schema, e.g. {"timestamp": "int", "temp": {"type": "float",
         "nullable": true}}. It replaces the input's `schema` param.
-    sniff: infer the schema, or the undeclared part of it, from the first records.
+    sniff: infer the schema from the first records, instead of declaring it.
     include_raw: add the nonconforming record itself to each alert.
     on_violations: per-violation alert and evolution settings, keyed "on_" and the kind (e.g.
         "on_missing"); unlisted kinds use the defaults.

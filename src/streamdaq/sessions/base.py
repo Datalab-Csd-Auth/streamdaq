@@ -127,7 +127,7 @@ class Session:
         return get_violations_store(self.db)
 
     def _resolve_contract(self, task: Task) -> None:
-        """Sets the task's schema contract: the stored one, else a new declared/sniffed/hybrid v1.
+        """Sets the task's schema contract: the stored one, else a new declared or sniffed v1.
 
         Resolving here, before the worker starts, means restarts and hot-swaps never sniff again.
         """
@@ -137,12 +137,10 @@ class Session:
         contract = contracts_store.get(task.name)
         if contract is None:
             task.input.files_path = self.files_path
-            contract, conflicts = task.build_contract()
-            for conflict in conflicts:
-                logger.warning(f"Task '{task.name}': {conflict}")
+            contract = task.build_contract()
         contract.require(task.referenced_columns())
         contracts_store[task.name] = contract
-        task.contract = contract
+        task.running_contract = contract
         task._schema_evolution = self.schema_evolution and bool(task.schema_config.evolution)
         if task.schema_config.evolution and not self.schema_evolution:
             logger.warning(
