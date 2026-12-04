@@ -9,12 +9,12 @@ Schema conformance is a data quality matter, so it should be a first-class part 
 ## Goals
 
 1. Detect every schema violation and alert on it, with per-violation settings that keep the number of alerts under control.
-2. Support a **declared** schema, a **sniffed** one (inferred from the first records), or a **hybrid** of the two.
+2. Support a **declared** schema or a **sniffed** one (inferred from the first records).
 3. Let the schema **evolve** for selected violations, under ordered, user-defined policy rules, using the existing task hot-swap.
 
 ## One input path
 
-Every source reads each message as **raw JSON text in a `data` column**: `jsonlines` as text lines, `kafka` and `mqtt` with `format="raw"`. Stream DaQ then:
+Every source reads each message as **raw JSON text in a `data` column**: `jsonlines` as text lines, `kafka` and `mqtt` with `format="raw"`. The exception is native data from a built-in source without `schema_config`: Pathway parses it with a schema built from the input's `schema`, which is then required. Otherwise Stream DaQ:
 
 1. builds the **contract**: the declared `schema`, or one sniffed from the first message;
 2. parses `data` with it (`split()` in `schema/validation.py`, see Validation): plain JSON for native data, EVB unpacked into one record per reading for compact data;
@@ -24,11 +24,9 @@ Tasks differ only in what happens to the records that don't conform:
 
 | | Without `schema_config` | With `schema_config` |
 |---|---|---|
-| Contract | the input's `schema` param, or sniffed from the first message | declared, sniffed or hybrid, versioned and stored (see Schema contract) |
-| Nonconforming records | **dropped** | **alerts**, never reaching the checks |
+| Contract | native, built-in source: the input's `schema`, required, parsed by Pathway. Compact or custom: the `schema`, or sniffed from the first message | declared or sniffed, versioned and stored (see Schema contract) |
+| Nonconforming records | **dropped** (by Pathway, with a log line, for native data) | **alerts**, never reaching the checks |
 | Fields outside the contract | left out | `unexpected` violation |
-
-Why every input goes this way, its pros and cons, the benchmark and the breaking changes are in [one-input-path.md](one-input-path.md).
 
 ## Configuration
 
@@ -40,7 +38,6 @@ Schema settings live in their own section, `schema_config`:
     "timestamp": "int",
     "temperature": {"type": "float", "required": true, "nullable": false}
   },
-  "sniff": {"first_n": 50, "timeout_seconds": 20},
   "include_raw": false,
   "on_violations": {
     "on_missing": {
@@ -79,7 +76,7 @@ The same model is used from Python:
 ```python
 from streamdaq.schema.config import SchemaConfig
 
-Task(..., schema_config=SchemaConfig(schema={...}, sniff={"first_n": 50}, on_violations={...}))
+Task(..., schema_config=SchemaConfig(schema={...}, on_violations={...}))
 ```
 
 ### Top-level settings
@@ -87,7 +84,7 @@ Task(..., schema_config=SchemaConfig(schema={...}, sniff={"first_n": 50}, on_vio
 | Setting | Default | Meaning |
 |---|---|---|
 | `schema` | `{}` | The declared schema. Shorthand (`"int"`) or full form (`{"type", "required", "nullable"}`). Types: `int`, `float`, `str`, `bool`, `json`. Shorthand means required and not nullable. |
-| `sniff` | `false` | Infer the schema, or its undeclared part, from the first records. `true` or `{"first_n": 50, "timeout_seconds": 20}`. |
+| `sniff` | `false` | Infer the schema from the first records, instead of declaring it. `true` or `{"first_n": 50, "timeout_seconds": 20}`. |
 | `include_raw` | `false` | Add the nonconforming record itself to each alert. |
 | `on_violations` | `{}` | Per-violation behavior, keyed `on_` and the kind, e.g. `on_missing` (see below). A kind that isn't listed uses the defaults. |
 
@@ -98,7 +95,7 @@ Task(..., schema_config=SchemaConfig(schema={...}, sniff={"first_n": 50}, on_vio
 |---|---|---|
 | given | off | declared |
 | none | on | sniffed |
-| given | on | hybrid: declared fields win, sniffing adds the rest |
+| given | on | error at task build |
 | none | off | error at task build |
 
 ### Per-violation settings
@@ -130,7 +127,7 @@ The schema a task validates against is a versioned **contract** (`SchemaContract
 - **Protected columns** are columns used by checks, plus `windowby_column` and `groupby_column`. They are always required. A protected column that isn't in the contract fails the task at start, with a clear error.
 - The Session resolves the contract before the worker starts:
   - if one is stored in LMDB (`schema_contracts`), it is used, which covers restarts and hot-swaps;
-  - otherwise a declared, sniffed or hybrid v1 is built and stored.
+  - otherwise a declared or sniffed v1 is built and stored.
 - The contract travels to the worker in the task payload, so a worker never sniffs.
 
 ## Validation
@@ -233,8 +230,7 @@ Each violating record produces at most one alert, listing its issues:
   - `bool` never merges with `int`; incompatible types merge into `json`;
   - nested values are `json`;
   - a `null` value makes the field nullable; a field that is only ever `null` is a nullable `json`.
-- In hybrid mode, a sniffed type that disagrees with a declared field is logged as a warning, and the declared type is kept.
-- Without `schema_config`, a source without a `schema` param is sniffed the same way, from the first valid record (`first_n` = 1), waiting the source's `timeout` (default 20 s).
+- Without `schema_config`, a compact or custom source without a `schema` param is sniffed the same way, from the first valid record (`first_n` = 1), waiting the source's `timeout` (default 20 s).
 - The sniffed messages are not processed by the task when the source can't replay them (MQTT).
 
 ## Evolution
