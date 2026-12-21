@@ -9,17 +9,14 @@ from streamdaq.io.utils import ensure_unique_mqtt_client_id
 class MqttSource(BaseSource):
     source_type: ClassVar[str] = "mqtt"
 
-    def read_raw(self, schema=None, data_format=None) -> pw.Table:
+    def read_typed(self, schema: type[pw.Schema] | None = None) -> pw.Table:
+        # The contract describes JSON fields, so a typed read is always JSON
+        return pw.io.mqtt.read(**{**self._params(), "format": "json"}, schema=schema)
+
+    def read_untyped(self) -> pw.Table:
+        return pw.io.mqtt.read(**{**self._params(), "format": "raw"})
+
+    def _params(self) -> dict:
         params = dict(self.connector_params)
-        if schema is not None:
-            params["schema"] = schema
-        if data_format is not None:
-            params["format"] = data_format
         params["uri"] = ensure_unique_mqtt_client_id(params.get("uri", ""), role="reader")
-        return pw.io.mqtt.read(**params)
-
-    def _native_data_format(self) -> str:
-        return self.connector_params.get("format", "json")
-
-    def _compact_data_format(self) -> str:
-        return "json"
+        return params

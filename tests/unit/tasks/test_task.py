@@ -8,10 +8,14 @@ import pathway as pw
 import pytest
 from pathway.internals.parse_graph import G
 
+from streamdaq.checks import InRange
 from streamdaq.checks.window.base import WindowDataQualityCheck
+from streamdaq.io.sources import JsonlinesSource, ParquetSource
 from streamdaq.measures.registry import MEASURE_REGISTRY
 from streamdaq.orchestration.utils import load_additional_files
+from streamdaq.schema import SchemaCheck
 from streamdaq.tasks.base import Task, _run_task_in_worker
+from streamdaq.tasks.task_output import TaskOutput
 
 _MEASURE_NAME = "_SpawnSum"
 _CHECK_NAME = "wc_spawn_sum"
@@ -357,3 +361,71 @@ class TestInactivityDetectionSetup:
         assert passed["allowed_inactivity_period"] == pw.Duration(seconds=5)
         assert passed["refresh_rate"] == pw.Duration(seconds=2)
         assert result is append_only_table.inactivity_detection.return_value
+
+
+class TestSchemaCheck:
+    """A `SchemaCheck` sends valid records to the checks and alerts to `*_schema_alerts`."""
+
+    _SCHEMA = {"t": {"type": "float", "required": True, "nullable": False}}
+
+    def _source(self, tmp_path, lines: list[str]):
+        path = tmp_path / "in.jsonl"
+        path.write_text("\n".join(lines) + "\n")
+        return JsonlinesSource({"path": str(path), "mode": "static", "schema": self._SCHEMA})
+
+    def test_add_checks_keeps_the_schema_check(self, tmp_path):
+        check = SchemaCheck()
+        task = Task(input=self._source(tmp_path, []), output=print).add_checks(check)
+        assert task.schema_check is check
+
+    def test_a_task_has_at_most_one(self, tmp_path):
+        task = Task(input=self._source(tmp_path, []), output=print).add_checks(SchemaCheck())
+        with pytest.raises(ValueError, match="at most one SchemaCheck"):
+            task.add_checks(SchemaCheck())
+
+    def test_an_input_that_cannot_read_raw_messages_is_rejected(self, tmp_path):
+
+        with pytest.raises(ValueError, match="reads raw messages"):
+            Task(input=ParquetSource({"path": "x"}), output=print).add_checks(SchemaCheck())
+        # Built directly, as the API does, it's checked too
+        with pytest.raises(ValueError, match="reads raw messages"):
+            Task(input=lambda: None, output=print, schema_check=SchemaCheck())
+
+    def test_alerts_are_written_next_to_the_results(self, tmp_path):
+
+        task = Task(
+            name="t",
+            input=self._source(tmp_path, ['{"t": 1.0}', '{"t": "hot"}']),
+            output=pw.io.jsonlines.write,
+            output_kwargs={"filename": str(tmp_path / "q.jsonl")},
+        ).add_checks(InRange(name="t_ok", column="t", low=0, high=5), SchemaCheck())
+        task._pw_task_worker_function()
+
+        results = [json.loads(line) for line in (tmp_path / "q.jsonl").read_text().splitlines()]
+        alerts = [
+            json.loads(line)
+            for line in (tmp_path / "q_schema_alerts.jsonl").read_text().splitlines()
+        ]
+        assert [(row["t"], row["t_ok"]) for row in results] == [(1.0, True)]
+        assert [alert["issues"][0]["kind"] for alert in alerts] == ["type_mismatch"]
+        assert alerts[0]["_streamdaq_metadata"] == {"task_name": "t", "task_version": 1}
+
+    def test_task_output_sends_alerts_to_meta_stream_and_errors_only(self, tmp_path):
+        written = {}
+
+        def write(table, filename):
+            written[filename] = table
+
+        output = TaskOutput(
+            meta_stream=write,
+            meta_stream_kwargs={"filename": "meta.jsonl"},
+            errors_only=write,
+            errors_only_kwargs={"filename": "errors.jsonl"},
+            valid_only=write,
+            valid_only_kwargs={"filename": "valid.jsonl"},
+        )
+        task = Task(input=self._source(tmp_path, ['{"t": 1.0}']), output=output)
+        task.add_checks(SchemaCheck())
+        task._pw_task_worker_function()
+        assert {"meta_schema_alerts.jsonl", "errors_schema_alerts.jsonl"} <= set(written)
+        assert "valid_schema_alerts.jsonl" not in written

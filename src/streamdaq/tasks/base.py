@@ -16,6 +16,8 @@ from streamdaq.checks.window.base import WindowDataQualityCheck
 from streamdaq.io.sources import BaseSource
 from streamdaq.measures.base import DataQualityMeasure
 from streamdaq.orchestration.utils import gracefully_kill, load_additional_files
+from streamdaq.schema.check import SchemaCheck
+from streamdaq.schema.monitor import monitor
 from streamdaq.storage.watermark_store import WatermarkStore
 from streamdaq.tasks.task_output import TaskOutput
 from streamdaq.temporal.windows.commons import WINDOW_END_COLUMN_NAME, WINDOW_START_COLUMN_NAME
@@ -40,6 +42,7 @@ class Task:
     name: str | None = None
     instant_checks: list[InstantDataQualityCheck] = field(default_factory=lambda: [])
     window_checks: list[WindowDataQualityCheck] = field(default_factory=lambda: [])
+    schema_check: SchemaCheck | None = None
     window: Window | None = None
     windowby_column: str | None = None
     groupby_column: str | None = None
@@ -60,6 +63,8 @@ class Task:
         self._pw_process: multiprocessing.Process | None = None
         self._resume_instant_watermark: int | None = None
         self._resume_window_watermark: int | None = None
+        if self.schema_check is not None:
+            self.__validate_schema_check()
 
     def add_instant_checks(self, *instant_checks: InstantDataQualityCheck) -> Self:
         for instant_check in instant_checks:
@@ -72,7 +77,16 @@ class Task:
             self.window_checks.append(window_check)
         return self
 
-    def add_checks(self, *checks: DataQualityCheck, window: Window | None = None) -> Self:
+    def add_checks(
+        self, *checks: DataQualityCheck | SchemaCheck, window: Window | None = None
+    ) -> Self:
+        schema_checks = [check for check in checks if isinstance(check, SchemaCheck)]
+        if len(schema_checks) > 1 or (schema_checks and self.schema_check is not None):
+            raise ValueError("A task can have at most one SchemaCheck.")
+        if schema_checks:
+            self.schema_check = schema_checks[0]
+            self.__validate_schema_check()
+
         instant_checks = [check for check in checks if isinstance(check, InstantDataQualityCheck)]
         window_checks = [check for check in checks if isinstance(check, WindowDataQualityCheck)]
         if len(window_checks) > 0 and window is None:
@@ -89,6 +103,14 @@ class Task:
             self.add_window_checks(*window_checks, window=window)
 
         return self
+
+    def __validate_schema_check(self) -> None:
+        # Checked here, so a task that can't be monitored fails when it's created, not in the worker
+        if (
+            not isinstance(self.input, BaseSource)
+            or type(self.input).read_untyped is BaseSource.read_untyped
+        ):
+            raise ValueError("A SchemaCheck needs an input source that reads raw messages.")
 
     def gracefully_kill(self, timeout_seconds: int) -> None:
         if self._pw_process is None:
@@ -108,7 +130,13 @@ class Task:
             self._resume_instant_watermark = watermark_store.read_instant_watermark()
             self._resume_window_watermark = watermark_store.read_window_watermark()
 
-        table: pw.Table = self.input(**self.input_kwargs)
+        schema_alerts_table = None
+        if self.schema_check is not None:
+            # Monitor schema
+            table, schema_alerts_table = monitor(self.input, self.schema_check)
+            schema_alerts_table = self.__add_streamdaq_metadata(schema_alerts_table)
+        else:
+            table = self.input(**self.input_kwargs)
         if self.append_only_input:
             # Without it, Pathway keeps state for retractions that never come, so memory grows
             table = table.assert_append_only()
@@ -119,7 +147,9 @@ class Task:
             self.__subscribe_watermark(instant_table, window_table, watermark_store)
 
         if isinstance(self.output, TaskOutput):
-            self.__write_task_output(instant_table, window_table, inactivity_table)
+            self.__write_task_output(
+                instant_table, window_table, inactivity_table, schema_alerts_table
+            )
         elif isinstance(self.output, Callable):
             if instant_table:
                 self.output(instant_table, **self.output_kwargs)
@@ -127,6 +157,8 @@ class Task:
                 self.output(inactivity_table, **self._output_kwargs_with_suffix("inactivity"))
             if window_table:
                 self.output(window_table, **self._output_kwargs_with_suffix("window"))
+            if schema_alerts_table is not None:
+                self.output(schema_alerts_table, **self._output_kwargs_with_suffix("schema_alerts"))
 
         try:
             pw.run(monitoring_level=pw.MonitoringLevel.NONE, default_logging=False)
@@ -139,12 +171,15 @@ class Task:
         instant_table: pw.Table | None,
         window_table: pw.Table | None,
         inactivity_table: pw.Table | None,
+        schema_alerts_table: pw.Table | None,
     ) -> None:
         """Writes every result to `meta_stream`, and splits them by the checks' verdicts.
 
         `valid_only` gets the rows where every check passed, `errors_only` the rows where any
         check failed. Window rows are judged by the window checks that have a `must_be`, and go
         to a `_window` destination; inactivity rows only go to `meta_stream`, at `_inactivity`.
+        Schema alerts are all errors, so they go to `meta_stream` and `errors_only`, at
+        `_schema_alerts`.
         """
         output = self.output
         instant_checks = [check.name for check in self.instant_checks]
@@ -153,6 +188,7 @@ class Task:
             (instant_table, instant_checks, None),
             (window_table, window_checks, "window"),
             (inactivity_table, [], "inactivity"),
+            (schema_alerts_table, [], "schema_alerts"),
         ]
         for table, check_names, suffix in tables:
             if table is None:
@@ -176,6 +212,13 @@ class Task:
                     table.filter(~passed),
                     **self._output_kwargs_with_suffix(suffix, output.errors_only_kwargs),
                 )
+        # TaskOutput has meta_Stream, valid_only, and errors_only kwargs for each stream
+        # So we wire schema_alerts_table to errors_only
+        if schema_alerts_table is not None and output.errors_only is not None:
+            output.errors_only(
+                schema_alerts_table,
+                **self._output_kwargs_with_suffix("schema_alerts", output.errors_only_kwargs),
+            )
 
     def _output_kwargs_with_suffix(
         self, suffix: str | None, output_kwargs: dict[str, Any] | None = None

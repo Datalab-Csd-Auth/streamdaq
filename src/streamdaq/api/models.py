@@ -16,6 +16,7 @@ from streamdaq.checks.registry import INSTANT_CHECK_REGISTRY
 from streamdaq.io.sinks.registry import SINK_REGISTRY
 from streamdaq.io.sources.registry import SOURCE_REGISTRY
 from streamdaq.measures.registry import MEASURE_REGISTRY
+from streamdaq.schema.check import SchemaCheck
 from streamdaq.temporal.windows.registry import WINDOW_REGISTRY
 from streamdaq.translators.string_to_callable import resolve_must_be
 from streamdaq.utils.enums import Py312EnumMeta
@@ -201,6 +202,9 @@ class TaskConfig(BaseModel):
     output: OutputConfig | None = Field(None, description="Output sink configuration.")
     instant_checks: list[InstantCheckConfig] = Field(default_factory=list)
     window_checks_config: WindowChecksConfig | None = None
+    schema_check: SchemaCheck | None = Field(
+        None, description="Monitors the input against its declared schema; `{}` uses the defaults."
+    )
     status: TaskStatus = Field(default=TaskStatus.RUNNING, description="Current lifecycle status.")
     inactivity_detection_params: InactivityDetectionParams | None = None
 
@@ -245,8 +249,10 @@ class TaskConfig(BaseModel):
         has_instant_checks = bool(self.instant_checks)
         has_window_checks = bool(self.window_checks_config and self.window_checks_config.checks)
 
-        if not has_instant_checks and not has_window_checks:
-            errors.append("At least one instant check or window check is required.")
+        has_schema_check = self.schema_check is not None
+
+        if not has_instant_checks and not has_window_checks and not has_schema_check:
+            errors.append("At least one instant check, window check or schema check is required.")
 
         if errors:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=errors)

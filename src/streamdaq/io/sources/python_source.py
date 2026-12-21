@@ -9,9 +9,7 @@ from streamdaq.io.sources.base import BaseSource
 class PythonConnectorSource(BaseSource):
     source_type: ClassVar[str] = "python_connector"
     reserved_param_keys: ClassVar[tuple[str, ...]] = (
-        "data_type",
-        "schema",
-        "timeout",
+        *BaseSource.reserved_param_keys,
         "module",
         "class_name",
     )
@@ -21,10 +19,6 @@ class PythonConnectorSource(BaseSource):
         self.module = params["module"]
         self.class_name = params["class_name"]
 
-    def read_raw(self, schema=None, data_format=None) -> pw.Table:
-        module = importlib.import_module(self.module)
-        subject_class = getattr(module, self.class_name)
-        subject = subject_class(**self.connector_params)
-        if schema is not None:
-            return pw.io.python.read(subject, schema=schema)
-        return pw.io.python.read(subject)
+    def read_typed(self, schema: type[pw.Schema] | None = None) -> pw.Table:
+        subject_class = getattr(importlib.import_module(self.module), self.class_name)
+        return pw.io.python.read(subject_class(**self.connector_params), schema=schema)

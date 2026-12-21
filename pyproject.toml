@@ -53,6 +53,7 @@ dependencies = [
   "uvicorn~=0.53.0",
   "dill~=0.4.1",
   "lmdb~=2.3.0",
+  "msgspec~=0.22.0",
 ]
 
 [project.urls]

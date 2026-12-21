@@ -1,43 +1,23 @@
+import logging
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from typing import ClassVar
 
 import pathway as pw
 
+from streamdaq.io.decoders import DECODER_REGISTRY
 from streamdaq.io.sources.registry import SOURCE_REGISTRY
-from streamdaq.io.utils import DTYPE_STR_TO_DTYPE, DataFormat, split_connector_params
-from streamdaq.schema.evb import EVBSchema, discover_native_evb_schema
-from streamdaq.schema.evb.wrangling import convert_raw_evb_to_native_format
-from streamdaq.utils.picklable import Lambda
+from streamdaq.io.utils import DataFormat, split_connector_params
+from streamdaq.schema.base import SchemaContract
 
-
-def _compact_columns(schema_params: dict) -> dict[str, str]:
-    """A declared compact schema as flat columns. It's either flat, like native data, or nested
-    as ``{"fields": {...}, "tags": {...}}``."""
-    if not (
-        schema_params.keys() <= {"fields", "tags"}
-        and all(isinstance(columns, dict) for columns in schema_params.values())
-    ):
-        return schema_params
-    tags = schema_params.get("tags", {})
-    if not_str := [tag for tag, dtype_str in tags.items() if dtype_str != "str"]:
-        raise ValueError(f"EVB tags are text, so declare them as 'str': {not_str}.")
-    return {**schema_params.get("fields", {}), **tags}
-
-
-def _split_post_transform(
-    raw: pw.Table | tuple[pw.Table, Callable[[pw.Table], pw.Table]],
-) -> tuple[pw.Table, Callable[[pw.Table], pw.Table] | None]:
-    # A compact custom source returns its table together with a post-transform
-    return raw if isinstance(raw, tuple) else (raw, None)
+logger = logging.getLogger(__name__)
 
 
 class BaseSource(ABC):
     """A streamdaq input source that produces a native ``pw.Table``."""
 
     source_type: ClassVar[str] = ""
-    supports_compact: ClassVar[bool] = True
-    reserved_param_keys: ClassVar[tuple[str, ...]] = ("data_type", "schema", "timeout")
+    reserved_param_keys: ClassVar[tuple[str, ...]] = ("data_type", "schema", "decoder")
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -46,68 +26,54 @@ class BaseSource(ABC):
 
     def __init__(self, params: dict) -> None:
         self.data_type = DataFormat(params.get("data_type", DataFormat.NATIVE))
-        self.schema_params = params.get("schema", {})
-        self.timeout: int | None = params.get("timeout")
+        schema = params.get("schema") or None
+        # A dict is parsed here, so an invalid schema is rejected when the task is created
+        self.contract = SchemaContract.from_params(schema) if isinstance(schema, dict) else schema
+        self.decoder = self._resolve_decoder(params.get("decoder"))
         self.connector_params = split_connector_params(params, self.reserved_param_keys)
         self.files_path: str | None = None
 
     @abstractmethod
-    def read_raw(
-        self, schema=None, data_format=None
-    ) -> pw.Table | tuple[pw.Table, Callable[[pw.Table], pw.Table]]:
-        """The source's table; a compact custom source also returns a post-transform."""
+    def read_typed(self, schema: type[pw.Schema] | None = None) -> pw.Table:
+        """The connector's records, parsed by Pathway with ``schema``."""
+
+    def read_untyped(self) -> pw.Table:
+        """Each message as one row, with a single ``data`` column."""
+        raise ValueError(f"The '{self.source_type}' source can't read raw messages.")
 
     def __call__(self, **kwargs) -> pw.Table:
         if self.data_type == DataFormat.NATIVE:
-            return self._read_native()
+            return self.read_typed(self.contract._to_pw_schema() if self.contract else None)
         return self._read_compact()
 
-    def _read_native(self) -> pw.Table:
-        columns = {
-            column: pw.column_definition(dtype=DTYPE_STR_TO_DTYPE[dtype_str])
-            for column, dtype_str in self.schema_params.items()
-        }
-        schema = pw.schema_builder(columns) if columns else None
-        return self.read_raw(schema=schema, data_format=self._native_data_format())
+    def _resolve_decoder(self, name: str | None) -> Callable[[str | bytes], list[dict]] | None:
+        if self.data_type == DataFormat.NATIVE:
+            return None
+        # Checked here, so a compact input that can't be decoded fails when the task is created
+        if name not in DECODER_REGISTRY:
+            raise ValueError(
+                f"A compact input needs a 'decoder', one of {sorted(DECODER_REGISTRY)}, "
+                f"got {name!r}."
+            )
+        if self.contract is None:
+            raise ValueError("A compact input needs a 'schema'.")
+        return DECODER_REGISTRY[name]
 
     def _read_compact(self) -> pw.Table:
-        if not self.supports_compact:
-            raise ValueError(
-                f"The '{self.source_type}' source does not support the 'compact' data format."
-            )
+        decoder = self.decoder
 
-        data_format = self._compact_data_format()
-        # Read before sniffing, so a factory error is raised here rather than in the sniffer
-        raw_table, post_transform = _split_post_transform(
-            self.read_raw(schema=EVBSchema, data_format=data_format)
+        def decode(data: str | bytes) -> list[pw.Json]:
+            try:
+                return [pw.Json(record) for record in decoder(data)]
+            except Exception as error:
+                # One message the decoder can't read is dropped, so it doesn't stop the stream
+                logger.warning("Dropped a message the decoder could not read: %r", error)
+                return []
+
+        # One message can hold many records, so each becomes its own row
+        records = (
+            self.read_untyped()
+            .select(_record=pw.apply_with_type(decode, list[pw.Json], pw.this.data))
+            .flatten(pw.this._record)
         )
-        if self.schema_params:
-            # Fields and tags are both read by name, so they share the "fields" entry
-            native_evb_schema = {
-                "fields": tuple(
-                    (column, DTYPE_STR_TO_DTYPE[dtype_str])
-                    for column, dtype_str in _compact_columns(self.schema_params).items()
-                ),
-                "tags": (),
-            }
-        else:
-            # Unset, the sniffer's own default applies
-            timeout = {"timeout_seconds": self.timeout} if self.timeout is not None else {}
-            native_evb_schema = discover_native_evb_schema(
-                get_table_function=Lambda(
-                    lambda: _split_post_transform(
-                        self.read_raw(schema=EVBSchema, data_format=data_format)
-                    )[0]
-                ),
-                files_path=self.files_path,
-                **timeout,
-            )
-
-        native_table = convert_raw_evb_to_native_format(raw_table, native_evb_schema)
-        return post_transform(native_table) if post_transform else native_table
-
-    def _native_data_format(self) -> str | None:
-        return None
-
-    def _compact_data_format(self) -> str | None:
-        return None
+        return records.select(**self.contract._from_json(pw.this._record))

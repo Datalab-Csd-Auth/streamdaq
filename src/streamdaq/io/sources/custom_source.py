@@ -4,15 +4,14 @@ from typing import Any, ClassVar
 import pathway as pw
 
 from streamdaq.io.sources.base import BaseSource
-from streamdaq.io.utils import DataFormat
 
 
 class CustomSource(BaseSource):
     """A user-defined source registered via the ``@source`` decorator.
 
-    ``read_raw`` is supplied by the user factory rather than a built-in connector: a native
-    factory returns a ``pw.Table``; a compact factory returns a ``(raw_table, post_transform)``
-    tuple, which streamdaq sniffs, converts to native form and post-transforms.
+    The user factory replaces a built-in connector and returns a ``pw.Table``: a native one
+    returns the typed rows; a compact one returns a ``data`` column, which streamdaq decodes
+    with the input's ``decoder``.
     """
 
     reserved_param_keys: ClassVar[tuple[str, ...]] = (
@@ -24,18 +23,17 @@ class CustomSource(BaseSource):
         super().__init__(params)
         self.factory = factory
 
-    def read_raw(
-        self, schema=None, data_format=None
-    ) -> pw.Table | tuple[pw.Table, Callable[[pw.Table], pw.Table]]:
+    def read_typed(self, schema: type[pw.Schema] | None = None) -> pw.Table:
+        return self._read()
+
+    def read_untyped(self) -> pw.Table:
+        return self._read()
+
+    def _read(self) -> pw.Table:
         result = self.factory(**self.connector_params)
-        if self.data_type == DataFormat.NATIVE:
-            if not isinstance(result, pw.Table):
-                raise TypeError(
-                    f"A native custom source must return a `pw.Table`, got {type(result).__name__}."
-                )
-        elif not (isinstance(result, tuple) and len(result) == 2 and callable(result[1])):
+        if not isinstance(result, pw.Table):
             raise TypeError(
-                "A compact custom source must return a `(pw.Table, post_transform)` tuple."
+                f"A custom source must return a `pw.Table`, got {type(result).__name__}."
             )
         return result
 
