@@ -17,6 +17,7 @@ from streamdaq.schema import SchemaCheck
 from streamdaq.tasks.base import Task, _run_task_in_worker
 from streamdaq.tasks.task_output import TaskOutput
 
+_INT_FIELD = {"type": "int", "required": True, "nullable": False}
 _MEASURE_NAME = "_SpawnSum"
 _CHECK_NAME = "wc_spawn_sum"
 _WORKER_JOIN_TIMEOUT_SECONDS = 30
@@ -429,3 +430,30 @@ class TestSchemaCheck:
         task._pw_task_worker_function()
         assert {"meta_schema_alerts.jsonl", "errors_schema_alerts.jsonl"} <= set(written)
         assert "valid_schema_alerts.jsonl" not in written
+
+
+class TestSchemaInference:
+    """`_start_pw_process` infers the input's schema before spawning the worker."""
+
+    def test_the_contract_is_inferred_before_the_worker_starts(self):
+        source = JsonlinesSource({"path": "x", "infer_schema": {"sample_size": 5}})
+        task = Task(input=source, output=print, files_path="user_files")
+        with (
+            patch("streamdaq.tasks.base.sample_records", return_value=[{"a": 1}]) as sample,
+            patch("streamdaq.tasks.base.multiprocessing.Process"),
+        ):
+            task._start_pw_process()
+        sample.assert_called_once_with(
+            source, sample_size=5, timeout_seconds=20, files_path="user_files"
+        )
+        assert list(source.contract.fields) == ["a"]
+
+    def test_a_declared_schema_is_not_inferred(self):
+        source = JsonlinesSource({"path": "x", "schema": {"a": _INT_FIELD}})
+        task = Task(input=source, output=print)
+        with (
+            patch("streamdaq.tasks.base.sample_records") as sample,
+            patch("streamdaq.tasks.base.multiprocessing.Process"),
+        ):
+            task._start_pw_process()
+        sample.assert_not_called()

@@ -49,6 +49,43 @@ class TestParamSplitting:
         assert source.connector_params == {"arg": 1}
 
 
+class TestInferSchemaParam:
+    def test_without_a_schema_it_is_inferred_with_the_defaults(self):
+        source = MqttSource({"uri": "mqtt://b/t"})
+        assert source.infer_schema == {"sample_size": 50, "timeout_seconds": 20}
+        assert "infer_schema" not in source.connector_params
+
+    def test_a_declared_schema_is_not_inferred(self):
+        assert (
+            MqttSource({"uri": "mqtt://b/t", "schema": {"x": _field("int")}}).infer_schema is None
+        )
+
+    def test_a_source_that_cannot_read_raw_messages_keeps_today_s_behaviour(self):
+        assert ParquetSource({"path": "x"}).infer_schema is None
+
+    def test_a_missing_setting_takes_its_default(self):
+        source = MqttSource({"uri": "mqtt://b/t", "infer_schema": {"sample_size": 5}})
+        assert source.infer_schema == {"sample_size": 5, "timeout_seconds": 20}
+
+    @pytest.mark.parametrize(
+        "source_class, params, error",
+        [
+            (MqttSource, {"infer_schema": True}, "takes the inference settings"),
+            (MqttSource, {"infer_schema": False}, "takes the inference settings"),
+            (MqttSource, {"schema": {"x": _field("int")}, "infer_schema": {}}, "not both"),
+            (MqttSource, {"infer_schema": {"first_n": 5}}, "Unknown 'infer_schema' settings"),
+            (ParquetSource, {"path": "x", "infer_schema": {}}, "can't be inferred"),
+        ],
+    )
+    def test_invalid_settings_fail_at_construction(self, source_class, params, error):
+        with pytest.raises(ValueError, match=error):
+            source_class({"uri": "mqtt://b/t", **params})
+
+    def test_compact_without_a_schema_is_inferred_through_its_decoder(self):
+        source = MqttSource({"uri": "mqtt://b/t", "data_type": "compact", "decoder": "evb"})
+        assert source.infer_schema is not None
+
+
 class TestBaseSource:
     def test_a_source_without_read_typed_cannot_be_created(self):
         class _NoReadTyped(BaseSource):
@@ -76,10 +113,9 @@ class TestBaseSource:
         [
             ({"schema": {"x": _field("int")}}, "needs a 'decoder'"),
             ({"schema": {"x": _field("int")}, "decoder": "unknown"}, "needs a 'decoder'"),
-            ({"decoder": "evb"}, "needs a 'schema'"),
         ],
     )
-    def test_compact_needs_a_decoder_and_a_schema(self, params, error):
+    def test_compact_needs_a_decoder(self, params, error):
         with pytest.raises(ValueError, match=error):
             MqttSource({"uri": "mqtt://b/t", "data_type": "compact", **params})
 
@@ -148,16 +184,15 @@ class TestParquetSource:
         assert sorted(pw.debug.table_to_pandas(table)["x"].tolist()) == [1.0, 2.0]
 
     def test_compact_data_format_is_rejected(self):
-        source = ParquetSource(
-            {
-                "path": "/tmp/data.parquet",
-                "data_type": "compact",
-                "decoder": "evb",
-                "schema": {"x": _field("int")},
-            }
-        )
-        with pytest.raises(ValueError, match="can't read raw messages"):
-            source()
+        with pytest.raises(ValueError, match="can't read compact data"):
+            ParquetSource(
+                {
+                    "path": "/tmp/data.parquet",
+                    "data_type": "compact",
+                    "decoder": "evb",
+                    "schema": {"x": _field("int")},
+                }
+            )
 
 
 class TestJsonlinesSource:

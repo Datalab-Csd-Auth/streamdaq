@@ -17,6 +17,7 @@ _EVB = {
 }
 _DATA_SCHEMA = pw.schema_from_types(data=str)
 _COMPACT_PARAMS = {
+    "data_type": "compact",
     "decoder": "evb",
     "schema": {
         "temperature": {"type": "float", "required": True, "nullable": False},
@@ -47,15 +48,15 @@ class TestNativeSource:
         table = _build_input("NativeEcho", {"connector_params": {"value": 42}})()
         assert pw.debug.table_to_pandas(table)["x"].tolist() == [42]
 
-    def test_flat_params_minus_data_format_become_connector_params(self):
+    def test_flat_params_minus_data_type_become_connector_params(self):
         @source(name="NativeFlat")
         def _native(**connector_params):
             return pw.debug.table_from_pandas(pd.DataFrame(connector_params))
 
-        table = _build_input("NativeFlat", {"a": [1], "data_format": "native"})()
+        table = _build_input("NativeFlat", {"a": [1], "data_type": "native"})()
         result = pw.debug.table_to_pandas(table)
         assert result["a"].tolist() == [1]
-        assert "data_format" not in result.columns
+        assert "data_type" not in result.columns
 
     def test_non_table_return_raises_a_clear_error(self):
         @source(name="NativeBad")
@@ -68,7 +69,7 @@ class TestNativeSource:
 
 class TestCompactSource:
     def test_decodes_the_data_column(self):
-        @source(name="CompactEVB", data_format="compact")
+        @source(name="CompactEVB", parse=True)
         def _compact(**params):
             return pw.debug.table_from_rows(_DATA_SCHEMA, [(json.dumps({"measurements": [_EVB]}),)])
 
@@ -76,18 +77,51 @@ class TestCompactSource:
         row = pw.debug.table_to_pandas(table).iloc[0]
         assert (row["temperature"], row["plant"]) == (60.0, "F")
 
-    def test_decorator_format_wins_over_the_params(self):
-        @source(name="CompactDespiteParams", data_format="compact")
-        def _compact(**params):
-            return pw.debug.table_from_rows(_DATA_SCHEMA, [(json.dumps({"measurements": [_EVB]}),)])
-
-        table = _build_input("CompactDespiteParams", {**_COMPACT_PARAMS, "data_type": "native"})()
-        assert pw.debug.table_to_pandas(table).iloc[0]["temperature"] == 60.0
-
     def test_non_table_return_raises_a_clear_error(self):
-        @source(name="CompactBad", data_format="compact")
+        @source(name="CompactBad", parse=True)
         def _compact(**params):
             return "not a table"
 
         with pytest.raises(TypeError, match="custom source must return a `pw.Table`"):
             _build_input("CompactBad", _COMPACT_PARAMS)()
+
+
+class TestParsedSource:
+    """`@source(parse=True)`: the factory returns messages, and streamdaq parses them."""
+
+    def _register(self, name: str, lines: list[str]) -> None:
+        @source(name=name, parse=True)
+        def _messages(**params):
+            return pw.debug.table_from_rows(_DATA_SCHEMA, [(line,) for line in lines])
+
+    def test_read_untyped_is_the_factory_table(self):
+        self._register("Lines", ['{"temperature": 1.5}'])
+        table = _build_input("Lines", {}).read_untyped()
+        assert pw.debug.table_to_pandas(table)["data"].tolist() == ['{"temperature": 1.5}']
+
+    def test_native_messages_are_parsed_with_the_contract(self):
+        self._register("Parsed", ['{"temperature": 1.5}', "{bad"])
+        schema = {"temperature": _COMPACT_PARAMS["schema"]["temperature"]}
+        table = _build_input("Parsed", {"schema": schema})()
+        # The message that isn't JSON is dropped, and the stream goes on
+        assert pw.debug.table_to_pandas(table).to_dict("records") == [{"temperature": 1.5}]
+
+    def test_without_a_schema_it_is_inferred_by_default(self):
+        self._register("Inferred", [])
+        assert _build_input("Inferred", {}).infer_schema is not None
+
+    def test_parsing_needs_a_contract(self):
+        # Outside a task, nothing infers the schema before the read
+        self._register("NoContract", [])
+        with pytest.raises(ValueError, match="needs a 'schema'"):
+            _build_input("NoContract", {})()
+
+
+class TestSourceName:
+    def test_errors_name_the_custom_source(self):
+        @source(name="Rows")
+        def _rows(**params):
+            return pw.debug.table_from_markdown("x\n1")
+
+        with pytest.raises(ValueError, match="The 'Rows' source can't read raw messages"):
+            _build_input("Rows", {"data_type": "compact", "decoder": "evb"})

@@ -17,6 +17,7 @@ from streamdaq.io.sources import BaseSource
 from streamdaq.measures.base import DataQualityMeasure
 from streamdaq.orchestration.utils import gracefully_kill, load_additional_files
 from streamdaq.schema.check import SchemaCheck
+from streamdaq.schema.inference import infer_contract, sample_records
 from streamdaq.schema.monitor import monitor
 from streamdaq.storage.watermark_store import WatermarkStore
 from streamdaq.tasks.task_output import TaskOutput
@@ -118,6 +119,13 @@ class Task:
         gracefully_kill(self._pw_process, timeout_seconds)
 
     def _start_pw_process(self) -> None:
+        # Inferred here, before the worker starts, so the worker gets the contract with the task
+        if isinstance(self.input, BaseSource) and self.input.contract is None:
+            if self.input.infer_schema:
+                records = sample_records(
+                    self.input, **self.input.infer_schema, files_path=self.files_path
+                )
+                self.input.contract = infer_contract(records)
         task_payload = dill.dumps(self)
         self._pw_process = multiprocessing.Process(
             target=_run_task_in_worker, args=(self.files_path, task_payload)

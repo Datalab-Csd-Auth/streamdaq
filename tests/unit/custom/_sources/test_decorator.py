@@ -1,7 +1,6 @@
 """``@source`` registers a factory under a name in ``SOURCE_REGISTRY`` and validates its format."""
 
 import pathway as pw
-import pytest
 
 from streamdaq.custom import source
 from streamdaq.io.sources.registry import SOURCE_REGISTRY
@@ -30,7 +29,3 @@ class TestSourceRegistration:
 
         decorated = source(name="ReturnedSource")(_factory)
         assert decorated is _factory
-
-    def test_invalid_data_format_is_rejected(self):
-        with pytest.raises(ValueError, match="data_format"):
-            source(name="BadSource", data_format="tabular")
