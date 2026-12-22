@@ -1,5 +1,7 @@
 """Builds the ``bulk_create`` payload for the compact custom-source integration suite."""
 
+from utils import required_fields
+
 SOURCE_TYPE = "FiniteCompactEVBSource"
 MEASURE_TYPE = "MaxDropBetweenOkReadings"
 
@@ -9,7 +11,17 @@ def build_compact_request_payload(output_filename: str) -> list[dict]:
     return [
         {
             "name": "custom_compact_source_tumbling",
-            "input": {"type": SOURCE_TYPE, "params": {"connector_params": {}}},
+            "input": {
+                "type": SOURCE_TYPE,
+                "params": {
+                    "connector_params": {},
+                    "data_type": "compact",
+                    "decoder": "evb",
+                    "schema": required_fields(
+                        {"time": "int", "measurement": "float", "status": "str"}
+                    ),
+                },
+            },
             "output": {"type": "jsonlines", "params": {"filename": output_filename}},
             "window_checks_config": {
                 "windowby_column": "time",
