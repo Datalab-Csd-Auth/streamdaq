@@ -11,6 +11,7 @@ import dill
 import pathway as pw
 
 from streamdaq.checks.base import DataQualityCheck
+from streamdaq.checks.implicit import expand_implicit_checks
 from streamdaq.checks.instant.base import InstantDataQualityCheck
 from streamdaq.checks.window.base import WindowDataQualityCheck
 from streamdaq.io.sources import BaseSource
@@ -114,6 +115,7 @@ class Task:
             table = table.assert_append_only()
         inactivity_table = self.__set_up_inactivity_detection(table)
 
+        self.__expand_implicit_checks(table)
         instant_table, window_table = self.__construct_pw_dag(table)
         if watermark_store is not None:
             self.__subscribe_watermark(instant_table, window_table, watermark_store)
@@ -256,6 +258,14 @@ class Task:
                 watermark_store.advance_window_to(int(row[WINDOW_END_COLUMN_NAME]))
 
         pw.io.subscribe(window_table, on_window)
+
+    def __expand_implicit_checks(self, table: pw.Table) -> None:
+        # Only in the worker, where the column types are known, whatever the source
+        column_types = table.schema.typehints()
+        # A time or a group column isn't a feature to check
+        excluded = {self.windowby_column, self.groupby_column}
+        self.instant_checks = expand_implicit_checks(self.instant_checks, column_types, excluded)
+        self.window_checks = expand_implicit_checks(self.window_checks, column_types, excluded)
 
     def __construct_pw_dag(self, table: pw.Table) -> pw.Table:
         self.instant_table = self.__construct_instant_pw_dag(table) if self.instant_checks else None
