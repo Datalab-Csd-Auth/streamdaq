@@ -1,215 +1,220 @@
-# Schema monitoring, sniffing and evolution
+# Schema monitoring, inference and evolution
 
 ## Problem
 
-Today the typed Pathway schema is passed straight to the connector. A record that doesn't match it fails inside Pathway's parser and is dropped with a log line, so Stream DaQ never sees it: there is no alert, no count, and no way to react when a producer changes its payload.
+Without schema monitoring, a record that doesn't match the task's schema is dropped. Stream DaQ never reports it: there is no alert, no count, and no way to react when a producer changes its payload.
 
-Schema conformance is a data quality matter, so it should be a first-class part of a task, next to `input`, `output` and the checks.
+Schema conformance is a data quality matter, so schema monitoring is a check, added to a task like the instant and window checks.
 
 ## Goals
 
-1. Detect every schema violation and alert on it, with per-violation settings that keep the number of alerts under control.
-2. Support a **declared** schema or a **sniffed** one (inferred from the first records).
-3. Let the schema **evolve** for selected violations, under ordered, user-defined policy rules, using the existing task hot-swap.
+1. **No initial schema required.** Stream DaQ can work when the user provides no schema at startup; the schema is then inferred from the first records.
+2. **Schema monitoring is opt-in.** Where the schema comes from (declared or inferred) and whether it is monitored are independent choices.
+3. **Detect and alert.** Every schema violation is detected and alerted on, with per-violation settings that keep the number of alerts under control.
+4. **Evolve.** The schema can evolve for selected violations, under user-defined policies.
 
-## One input path
+## Overview
 
-Every source reads each message as **raw JSON text in a `data` column**: `jsonlines` as text lines, `kafka` and `mqtt` with `format="raw"`. The exception is native data from a built-in source without `schema_config`: Pathway parses it with a schema built from the input's `schema`, which is then required. Otherwise Stream DaQ:
+A task's schema goes through up to three steps. Only the first always happens:
 
-1. builds the **contract**: the declared `schema`, or one sniffed from the first message;
-2. parses `data` with it (`split()` in `schema/validation.py`, see Validation): plain JSON for native data, EVB unpacked into one record per reading for compact data;
-3. passes the valid rows, as typed columns, to the checks.
+| Step | What it does | Turned on by | Section |
+|---|---|---|---|
+| **1. Get a schema** | Declared by the user, or inferred from the first records | always | The schema |
+| **2. Monitor** | Checks every record against the schema, and alerts on violations | a `SchemaCheck` on the task | Monitoring |
+| **3. Evolve** | Changes the schema when enough violations match a policy | `evolve` settings in the `SchemaCheck`, under `streamdaq serve` | Evolution |
 
-Tasks differ only in what happens to the records that don't conform:
+Where the schema comes from and whether it is monitored are independent choices. Monitoring changes what happens to the data:
 
-| | Without `schema_config` | With `schema_config` |
+| | Monitoring off | Monitoring on |
 |---|---|---|
-| Contract | native, built-in source: the input's `schema`, required, parsed by Pathway. Compact or custom: the `schema`, or sniffed from the first message | declared or sniffed, versioned and stored (see Schema contract) |
-| Nonconforming records | **dropped** (by Pathway, with a log line, for native data) | **alerts**, never reaching the checks |
-| Fields outside the contract | left out | `unexpected` violation |
+| Nonconforming records | dropped | alerted |
+| Fields outside the schema | left out | `unexpected` violation |
+| Schema changes | none | the schema can evolve (see Evolution) |
 
-## Configuration
+Terms used below:
 
-Schema settings live in their own section, `schema_config`:
+| Term | Meaning |
+|---|---|
+| **Contract** | The schema a task runs with, plus its version. |
+| **Violation** | One way a record doesn't match the contract, e.g. a missing field. |
+| **Alert** | The output row that reports a record's violations. |
+| **Policy** | A condition under which a violation may change the contract. |
+
+## The schema
+
+### Declared or inferred
+
+`schema` and `infer_schema` describe the data, so they are input params:
 
 ```json
-"schema_config": {
-  "schema": {
-    "timestamp": "int",
-    "temperature": {"type": "float", "required": true, "nullable": false}
-  },
+"input": {"type": "mqtt", "params": {"uri": "...", "topic": "sensors", "infer_schema": {"sample_size": 10}}}
+```
+
+| Param | Default | Meaning |
+|---|---|---|
+| `schema` | none | The declared schema (see Declared schema). |
+| `infer_schema` | `{"sample_size": 50, "timeout_seconds": 20}` | The inference settings (see Inferred schema), `{"sample_size": ..., "timeout_seconds": ...}`; a missing setting takes its default. Without a `schema`, the schema is always inferred (on inputs that read untyped). |
+
+| `schema` | `infer_schema` | Schema |
+|---|---|---|
+| given | absent | declared |
+| none | absent | inferred with the defaults |
+| none | settings | inferred with the given settings |
+| given | given | error when the source is created |
+
+Also rejected when the source is created: an unknown setting, and `infer_schema` on an input that can't read untyped.
+
+The same params are used from Python: `MqttSource({"uri": ..., "topic": ..., "infer_schema": {"sample_size": 10}})`.
+
+### Declared schema
+
+Every field has the same fixed form, an object with exactly three keys:
+
+```json
+"schema": {
+  "timestamp": {"type": "int", "required": true, "nullable": false},
+  "temperature": {"type": "float", "required": true, "nullable": false},
+  "note": {"type": "str", "required": false, "nullable": true}
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `type` | `int`, `float`, `str`, `bool` or `json`. |
+| `required` | The key must be present in every record. |
+| `nullable` | When present, the value may be `null`. |
+
+All three keys are mandatory. A string shorthand (`"timestamp": "int"`), a missing key and an unknown key are rejected, so a schema has one way to be written. From Python, the same dict or a `SchemaContract(fields={name: SchemaField(...)})` is accepted.
+
+Users declare schemas with Stream DaQ's own `SchemaContract` (or its dict form), never a `pw.Schema`, so they don't need to import Pathway at all. The contract is turned into a `pw.Schema` internally.
+
+### Inferred schema
+
+- It runs when a task without a contract starts, before its worker: the input is read in a separate process, and the inferred contract is given to the task.
+- Stream DaQ collects up to `sample_size` **valid** records. Invalid ones (malformed JSON, non-objects, messages the decoder can't read) are skipped. Compact messages are unpacked by the decoder first, so each values row is one sample.
+- Sampling stops at `sample_size`, at `timeout_seconds`, or when a finite input ends. The records collected so far are used; with none, the task fails to start.
+- The samples are merged:
+  - a field is required only if every sample has it;
+  - a `null` value makes the field nullable; a field that is only ever `null` is a nullable `json`;
+  - `int` and `float` merge into `float`;
+  - `bool` never merges with `int`; incompatible types merge into `json`;
+  - nested values are `json`.
+- Inference works the same with and without a `SchemaCheck`.
+- The sampled records may not be processed by the task when the input can't replay them (MQTT).
+
+### Supported inputs
+
+Monitoring and inference need the input's messages before they are parsed, so they need a source that can read them untyped (`read_untyped`).
+
+| Input | Reads untyped | Inference | `SchemaCheck` | Compact data |
+|---|---|---|---|---|
+| `kafka`, `mqtt`, `jsonlines` | ✅ | ✅ | ✅ | ✅ |
+| Custom `@source(parse=True)` | ✅ | ✅ | ✅ | ✅ |
+| `parquet`, `python_connector`, custom `@source()` | ❌ | ❌ | ❌ | ❌ |
+
+Using a feature an input doesn't support is an error when the task (or the source) is created. Without a `schema`, an input that can't read untyped keeps the columns its connector returns.
+
+### Compact data
+
+Compact data needs unpacking into records before it can be parsed. It is set on the input with `"data_type": "compact"` and a `decoder`:
+
+```json
+"input": {"type": "mqtt", "params": {"uri": "...", "topic": "evb", "data_type": "compact", "decoder": "evb"}}
+```
+
+- A decoder describes how to flatten one compact message into records: it takes the message (`str` or `bytes`) and returns its records as a list of dicts. `evb` is built in: one record per values row, with the measurement's tags as fields.
+- Custom decoders are registered with `@decoder(name=...)` from `streamdaq.custom`.
+- A message the decoder can't read is dropped silently, or alerted as `malformed` under a `SchemaCheck`.
+
+### Custom sources
+
+```python
+from streamdaq.custom import source
+
+@source(name="SensorLines", parse=True)
+def sensor_lines(path):
+    return pw.io.plaintext.read(path=path)   # text lines; Stream DaQ parses them
+```
+
+| `parse` | The function returns | Stream DaQ |
+|---|---|---|
+| `False` (default) | a table with its columns | uses it as is: no inference, no `SchemaCheck`, no compact data |
+| `True` | the incoming messages as text, one per row in a `data` column | parses them with the contract, so the schema can be inferred and monitored, and compact data unpacked via the payload's `data_type` and `decoder` |
+
+Error messages name the custom source by its registered name.
+
+## Monitoring
+
+### Turning it on
+
+Schema monitoring is a `SchemaCheck`. In the API it's the task's `schema_check` section, next to `instant_checks` and `window_checks_config`:
+
+```json
+"schema_check": {
   "include_raw": false,
   "on_violations": {
-    "on_missing": {
-      "alert": {"how_many": 10, "reset": "on_evolution"},
-      "evolve": {
-        "after_n": 100,
-        "policies": [{"name": "debug_.*", "action": "evolve"}]
-      }
-    },
-    "on_unexpected": {
-      "alert": {"how_many": 0},
-      "evolve": {
-        "after_n": 3,
-        "policies": [
-          {"name": "sensor_secret_.*", "action": "deny"},
-          {"name": "sensor_.*", "observed": ["numeric"], "action": "evolve"},
-          {"custom": "max_50_fields"}
-        ]
-      }
-    },
-    "on_type_mismatch": {
-      "alert": {"how_many": 0},
-      "evolve": {
-        "after_n": 5,
-        "policies": [{"expected": ["int"], "observed": ["float"], "action": "evolve"}]
-      }
-    },
+    "on_missing": {"alert": {"how_many": 10}},
     "on_malformed": {"alert": {"how_many": 50, "reset": {"every_seconds": 3600}}},
     "on_null_not_allowed": {"alert": false}
   }
 }
 ```
 
-The same model is used from Python:
+From Python, it's added like any other check:
 
 ```python
-from streamdaq.schema.config import SchemaConfig
-
-Task(..., schema_config=SchemaConfig(schema={...}, on_violations={...}))
+task = Task(input=MqttSource({...}), output=...)
+task.add_checks(InRange(name="temperature_ok", column="temperature", low=-30, high=50), SchemaCheck())
 ```
-
-### Top-level settings
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `schema` | `{}` | The declared schema. Shorthand (`"int"`) or full form (`{"type", "required", "nullable"}`). Types: `int`, `float`, `str`, `bool`, `json`. Shorthand means required and not nullable. |
-| `sniff` | `false` | Infer the schema from the first records, instead of declaring it. `true` or `{"first_n": 50, "timeout_seconds": 20}`. |
-| `include_raw` | `false` | Add the nonconforming record itself to each alert. |
-| `on_violations` | `{}` | Per-violation behavior, keyed `on_` and the kind, e.g. `on_missing` (see below). A kind that isn't listed uses the defaults. |
+| `include_raw` | `false` | Add the nonconforming record (or the message text, when it isn't a record) to each alert. |
+| `on_violations` | `{}` | Per-violation behavior, keyed `on_` and the kind, e.g. `on_missing`. A kind that isn't listed uses the defaults. |
 
-- A task with only `schema_config` and no checks is valid. The API error becomes "At least one instant, window or schema check is required."
-- Unknown keys in `schema_config` are rejected, so a misspelt or renamed setting isn't silently ignored.
+- Monitoring is on when the task has a `SchemaCheck`; `"schema_check": {}` turns it on with the defaults.
+- A task has at most one `SchemaCheck`.
+- A task with only a `SchemaCheck` and no other checks is valid.
+- Unknown keys are rejected, so a misspelt or renamed setting isn't silently ignored.
 
-| `schema` | `sniff` | Contract |
-|---|---|---|
-| given | off | declared |
-| none | on | sniffed |
-| given | on | error at task build |
-| none | off | error at task build |
-
-### Per-violation settings
-
-Each entry in `on_violations` has an `alert` section and, for `on_missing`, `on_unexpected` and `on_type_mismatch` only, an optional `evolve` section. An `evolve` section under any other key is rejected when the task is created.
-
-**`alert`** (default: `{"how_many": 0, "reset": "on_evolution"}`):
-
-| Setting | Default | Meaning |
-|---|---|---|
-| `how_many` | `0` | How many alerts to produce before going quiet. `0` means every violation is alerted. |
-| `reset` | `"on_evolution"` | When the count starts over: `"never"`, `"on_evolution"` (when the contract version changes), or `{"every_seconds": N}` (wall-clock time). |
-
-`"alert": false` disables alerts for that kind.
-
-**`evolve`** (default: absent, so the schema error never evolves):
-
-| Setting | Required | Meaning |
-|---|---|---|
-| `after_n` | yes, `>= 1` | How many violations must be counted before the policies are evaluated. |
-| `policies` | yes, non-empty | Ordered list of policy rules. The first matching rule decides. |
-
-## Schema contract
-
-The schema a task validates against is a versioned **contract** (`SchemaContract`). It's built from the config, but it's runtime state, kept apart from the config.
-
-- `version`: starts at 1, incremented by every evolution.
-- `fields`: name to `FieldSpec` with `type`, `required`, `nullable` and `origin` (`declared`, `sniffed` or `evolved`).
-- **Protected columns** are columns used by checks, plus `windowby_column` and `groupby_column`. They are always required. A protected column that isn't in the contract fails the task at start, with a clear error.
-- The Session resolves the contract before the worker starts:
-  - if one is stored in LMDB (`schema_contracts`), it is used, which covers restarts and hot-swaps;
-  - otherwise a declared or sniffed v1 is built and stored.
-- The contract travels to the worker in the task payload, so a worker never sniffs.
-
-## Validation
-
-There is a single validation path, the same with and without `schema_config`. The source is read untyped (raw bytes for Kafka and MQTT, raw lines for JSON Lines), and each record goes through one Python function with two steps:
-
-1. **Fast check (every record):** `msgspec` decodes and validates the record against a typed decoder built from the contract. If it succeeds, the record is valid and nothing else runs.
-2. **Detailed check (only records the fast check rejected):** msgspec decodes the record untyped (`msgspec.json.decode(data)`), and a name-based validator compares it with the contract and collects **every** issue for the alert. msgspec's typed decoder stops at the first error, so it can't produce the full list itself.
-
-The switch between the two is the exception msgspec raises:
-
-```python
-try:
-    record = decoder.decode(data)                 # fast check; no exception → valid
-except msgspec.DecodeError:
-    issues = [{"kind": "malformed"}]              # not JSON: no detailed check needed
-except msgspec.ValidationError:
-    raw = msgspec.json.decode(data)               # valid JSON that doesn't fit the contract
-    issues = [{"kind": "not_an_object"}] if not isinstance(raw, dict) else validate_record(raw, contract)
-```
-
-The typed decoder is built inside the worker when it starts (not pickled with the task payload), with `msgspec.defstruct` from the contract:
-
-| Contract | msgspec type |
-|---|---|
-| `int` | `Annotated[int, msgspec.Meta(ge=-2**63, le=2**63 - 1)]` (Pathway's `int` is 64-bit) |
-| `float`, `str`, `bool` | `float`, `str`, `bool` (msgspec accepts an `int` as `float` and never a `bool` as `int`, as the spec requires) |
-| `json` | `Any` |
-| `nullable` | `T \| None` |
-| not `required` | default `msgspec.UNSET`, so a missing field and `null` stay distinguishable |
-| whole record | `forbid_unknown_fields=True`, so extra fields are rejected; without `schema_config` it's `False`, so they are left out instead |
-
-The two steps must agree. If the detailed check finds no issue in a record the fast check rejected, the record is treated as valid and a warning is logged once per worker, so a difference in semantics never drops data silently.
+### Violations
 
 | Violation | Meaning | Can evolve |
 |---|---|---|
 | `missing` | A required field is absent. | ✅ |
-| `unexpected` | A field not in the contract. | ✅ |
+| `unexpected` | A field not in the contract, with the type it has in `got`. | ✅ |
 | `type_mismatch` | Wrong type, with `expected` and `got`. `bool` is never `int`; an `int` is a valid `float`. | ✅ |
 | `null_not_allowed` | `null` in a non-nullable field. | ❌ |
-| `malformed` | The message isn't valid JSON. | ❌ |
-| `not_an_object` | The message is JSON, but not an object. | ❌ |
-| `evb_structure` | Compact (EVB) data only: the message structure is invalid. | ❌ |
-| `length_mismatch` | Compact (EVB) data only: a values row has the wrong number of values. | ❌ |
+| `malformed` | The message isn't valid JSON, or the decoder can't read it (compact). | ❌ |
+| `not_an_object` | The message is JSON, but not an object (native). | ❌ |
 
-- Valid records are projected to typed columns by name: required fields as `T`, optional ones as `T | None`. They then enter the existing check pipeline unchanged.
-
-### UDF output and projection
-
-Every record pays for one Python UDF call, so its output is kept cheap for Pathway to convert:
-
-- The UDF returns a **typed tuple**: one element per contract field in contract order (`T | None`), plus a last element with the issues encoded as a JSON string (`None` for valid records).
-- Valid rows are projected with native tuple indexing, `pw.unwrap(pw.this.tup[i])` for required fields, so projection runs in Pathway's engine.
-- Only bad rows go through a second small UDF that turns the issues string into the alert's `pw.Json`.
-
-Measured on Pathway (500,000 rows of 6 fields from a file, one machine, totals including reading and startup):
-
-| Pipeline | ns/row |
-|---|---|
-| read only | ~2,200 |
-| no-op Python UDF | ~4,000 |
-| msgspec UDF returning a typed tuple | ~5,500 |
-| typed tuple + filter + native projection to typed columns | ~8,100 |
-| msgspec UDF returning `pw.Json` (no projection yet) | ~12,300 |
-
-The UDF call itself costs about 2 µs per row, several times the msgspec decode (~0.3 µs). Returning `pw.Json` adds about 7 µs more per row, which is why valid rows never go through it.
-- **Records with violations are excluded from the checks**, whatever their alert settings. (This might need to change after discussion - for example if the schema error has nothing to do with the dowstream instant and window checks.)
-
-## Alerts and outputs
+### Alerts
 
 Each violating record produces at most one alert, listing its issues:
 
 ```json
-{"task": "sensors", "task_version": 2, "contract_version": 3,
- "event_time": 1645334535000,
- "issues": [{"field": "humidity", "kind": "type_mismatch", "expected": "float", "got": "str"}]}
+{"issues": [{"field": "humidity", "kind": "type_mismatch", "expected": "float", "got": "str"}],
+ "raw": {"humidity": "high"},
+ "_streamdaq_metadata": {"task_name": "sensors", "task_version": 2, "contract_version": 2}}
 ```
 
-- `raw` is added with `include_raw`. The alert shape is otherwise fixed, so downstream consumers (dashboards, other tasks) don't break.
-- The field is `event_time` rather than `time`, because Pathway writers add their own `time` column.
-- `how_many` is counted **per kind and field** (per kind for `malformed`, `not_an_object`, `evb_structure`). An issue whose count is exhausted is left out of the alert; if every issue of a record is left out, no alert is produced. Nothing in the alert says that alerts were suppressed.
-- The counters live in the worker's memory.
+`raw` is added only with `include_raw`.
+
+Each kind of violation has its own `alert` settings in `on_violations` (default: `{"how_many": 0, "reset": "on_evolution"}`):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `how_many` | `0` | How many alerts to produce before going quiet. `0` means every violation is alerted. |
+| `reset` | `"on_evolution"` | When the count starts over: `"on_evolution"`, `"never"` or `{"every_seconds": N}` (wall-clock time). |
+
+`"alert": false` disables alerts for that kind.
+
+How the counting works:
+
+- `how_many` is counted **per kind and field** (per kind for `malformed` and `not_an_object`). An issue whose count is exhausted is left out of the alert; if every issue of a record is left out, no alert is produced.
+- The counts live in the worker's memory, so they start over whenever the task restarts or is hot-swapped. `"never"` therefore behaves like `"on_evolution"`; both only mean "not on a timer".
+
+### Outputs
 
 | Output | Instant results | Window results | Schema alerts |
 |---|---|---|---|
@@ -218,128 +223,144 @@ Each violating record produces at most one alert, listing its issues:
 | `TaskOutput.valid_only` | rows where every check passed | `_window` suffix | — |
 | `TaskOutput.errors_only` | rows where a check failed | `_window` suffix | `_schema_alerts` suffix |
 
-- When `schema_config` is present, `_streamdaq_metadata` gains `contract_version`.
-
-## Sniffing
-
-- A short-lived Pathway process reads the source untyped, decodes each message with `msgspec.json.decode`, and collects up to `first_n` **valid** records. Invalid rows (malformed JSON, non-objects, EVB that fails its structure check) are skipped.
-- If `timeout_seconds` passes first, the records collected so far are used. With none, the start fails with `TimeoutError`.
-- The samples are merged:
-  - a field is required only if every sample has it;
-  - `int` and `float` merge into `float`;
-  - `bool` never merges with `int`; incompatible types merge into `json`;
-  - nested values are `json`;
-  - a `null` value makes the field nullable; a field that is only ever `null` is a nullable `json`.
-- Without `schema_config`, a compact or custom source without a `schema` param is sniffed the same way, from the first valid record (`first_n` = 1), waiting the source's `timeout` (default 20 s).
-- The sniffed messages are not processed by the task when the source can't replay them (MQTT).
-
 ## Evolution
 
-Evolution only runs under `streamdaq serve`. In a Session started from Python, alerts work the same way, `evolve` sections are ignored with one warning at start, and the worker doesn't send violations to the Session.
+### Turning it on
 
-### What evolution does per kind
+Evolution only happens under `streamdaq serve`, which hot-swaps the task onto its next contract. In a session started from Python, a `SchemaCheck` with `evolve` alerts as usual, and the schema never changes.
+
+An entry in `on_violations` gets an `evolve` section, next to `alert`. Only `on_missing`, `on_unexpected` and `on_type_mismatch` can have one:
+
+```json
+"schema_check": {
+  "on_violations": {
+    "on_missing": {
+      "evolve": {"after_n": 100, "policies": [{"field": "debug_.*"}]}
+    },
+    "on_unexpected": {
+      "evolve": {"after_n": 3, "policies": [{"field": "sensor_.*", "observed": ["numeric"]}]}
+    },
+    "on_type_mismatch": {
+      "evolve": {"after_n": 5, "policies": [{"expected": ["int"], "observed": ["float"]}]}
+    }
+  }
+}
+```
+
+| Setting | Required | Meaning |
+|---|---|---|
+| `after_n` | yes, `>= 1` | How many violations of one field are counted before the policies are asked. |
+| `policies` | yes, non-empty | The policies (see Policies). The schema evolves if any of them matches. |
+
+Without `evolve` (the default), a violation never evolves the schema. With `"alert": false`, violations still count towards `evolve`.
+
+### What changes per kind
 
 | Kind | Change | Counting |
 |---|---|---|
-| `unexpected` | Add the field as optional, with the observed type (nullable if `null` was seen). | total |
-| `missing` | Drop the field from the contract. If it arrives again later, it's `unexpected`. | consecutive: a record that contains the field resets the count |
-| `type_mismatch` | Change the field's type to the observed type. | total |
+| `unexpected` | The field is added as optional, with the observed type. It's nullable if a `null` was seen, and `json` if only `null` was. | total |
+| `missing` | The field is dropped. If it arrives again later, it's `unexpected`. | consecutive: a record that has the field resets the count |
+| `type_mismatch` | The field's type becomes the merge of its old type and the observed one, so earlier records still conform. | total |
 
-The observed type is the merge of all types seen for that kind and field, using the sniffing merge rules.
+Violations are counted per kind and field. The observed type is the merge of every type seen for that kind and field, with the inference rules: `int` and `float` merge into `float`, any other mix into `json`.
 
-**Guards** run before the policies and can't be overridden:
-- protected columns are never dropped;
-- the only type change allowed on a protected column is `int` to `float`.
+### Policies
 
-A violation stopped by a guard stays an alert.
+A policy is a set of conditions:
 
-### Policy rules
+| Condition | Meaning | `on_missing` | `on_unexpected` | `on_type_mismatch` |
+|---|---|---|---|---|
+| `field` | A full-match regex on the field name, e.g. `"sensor_.*"` | ✅ | ✅ | ✅ |
+| `expected` | The contract's type for the field, as a list of types or groups | ✅ | ❌ | ✅ |
+| `observed` | The observed type, as a list of types or groups | ❌ | ✅ | ✅ |
 
-```python
-class PolicyRule(BaseModel):
-    # Conditions: all given conditions must match (AND). An omitted condition matches everything.
-    name: str | None = None                      # full-match regex, e.g. "sensor_.*" or "(temp|hum)_[0-9]+"
-    expected: list[TypeOrGroup] | None = None    # the contract's type for the field
-    observed: list[TypeOrGroup] | None = None    # the type that actually arrived
-
-    # Decision: exactly one of the two.
-    action: Literal["evolve", "deny"] | None = None
-    custom: str | None = None                    # name of a @schema_policy function
-
-    label: str | None = None                     # optional, for logs
-```
-
+- All the given conditions must match; an omitted one matches everything, so `{}` always matches.
+- The order of the policies doesn't matter: one match is enough.
 - Types: `int`, `float`, `str`, `bool`, `json`, `null`. Groups: `numeric` (`int`, `float`), `scalar` (`int`, `float`, `str`, `bool`), `any`.
-- A `custom` rule may also have conditions; the function is then only called when they match.
+- There is no deny. To leave fields out, use a negative lookahead: `"(?!secret_).*"`.
 
-Conditions that don't apply to a kind are rejected when the task is created:
+Rejected when the task is created: a condition under a kind marked ❌, an `evolve` section under any other kind, an invalid regex, an unknown type or group, an unknown key.
 
-| Condition | `missing` | `unexpected` | `type_mismatch` |
-|---|---|---|---|
-| `name` | ✅ | ✅ | ✅ |
-| `expected` | ✅ | ❌ | ✅ |
-| `observed` | ❌ | ✅ | ✅ |
+`GET /config/options` lists what a policy accepts: `policy_conditions`, `policy_types` and `policy_groups`.
 
-Also rejected at creation: a rule with both or neither of `action` and `custom`; an invalid `name` regex; an unknown key; an unknown type or group. Unknown `custom` names are rejected under `streamdaq serve`, where custom policies are loaded.
+### Protected columns
 
-### When decisions are made
+The columns the checks use, plus `windowby_column` and `groupby_column`, are protected: no policy can drop one. The violation stays an alert. `int` to `float` is allowed.
 
-1. **Worker, per record.** A violation of an evolvable kind is sent to the Session over a `multiprocessing.Queue` (a forked worker can't open the Session's LMDB), with kind, field, observed type, event time and contract version. For `missing`, the worker also sends one reset when a field with an open streak arrives again. Messages are batched.
-2. **Session.** Counters per kind and field are kept in LMDB (`schema_violations`), scoped to the current contract version. Messages for older versions are ignored.
-3. **Watcher, every 5 s.** For each counter that has reached its kind's `after_n`, the guards run, then the rules are evaluated from top to bottom. The first rule whose conditions match decides:
-   - `action: "evolve"`: the change is accepted;
-   - `action: "deny"`: final for that kind and field until the contract changes;
-   - `custom`: `True` accepts, `False` keeps it pending and asks again at a later pass **only if the counter has grown**, `None` continues with the next rule.
+They are found by attribute name.
 
-   If no rule matches, the violation is only alerted.
-4. **Apply.** All changes accepted in one pass are merged into contract v+1, which is stored in LMDB, and the task is hot-swapped once. Counters of the old version are discarded.
+### How a change is applied
 
-Records arriving between reaching `after_n` and the new worker starting are still validated against the old contract and still alerted (within `how_many`).
+1. The worker counts the violations. When a count reaches `after_n`, it asks the policies; if none matches, they are asked again at the next violation.
+2. The changes accepted for one record become the next contract version, which the worker sends to `serve`. A worker does this once, because it is about to be replaced.
+3. `serve` stores the contract and hot-swaps the task onto it. `task_version` grows too, and all counts start over.
 
-### Custom policies
+Until the swap, records are still checked against the old contract, and alerted.
 
-```python
-from streamdaq.custom import schema_policy
+### Contract versions and restarts
 
-@schema_policy("max_50_fields")
-def max_50_fields(violation: Violation, contract: ContractView) -> bool | None:
-    return len(contract.fields) < 50
-```
+- The contract starts as the declared or inferred schema, at version 1. Every evolution creates the next version.
+- With a `SchemaCheck`, `_streamdaq_metadata` includes its version as `contract_version`, in results and alerts.
 
-They're loaded with `streamdaq serve --files`. Return `True` to evolve, `False` to keep it pending, `None` for no opinion.
+Under `streamdaq serve`, each task's contract is stored:
 
-```python
-@dataclass(frozen=True)
-class Violation:
-    kind: Literal["missing", "unexpected", "type_mismatch"]
-    field: str
-    expected_type: FieldType | None     # None for "unexpected"
-    observed_type: FieldType | None     # None for "missing"
-    count: int                          # consecutive for "missing", total otherwise
-    first_seen: int                     # event time, ms
-    last_seen: int                      # event time, ms
+| Event | Contract |
+|---|---|
+| `serve` restarts | the stored one, evolutions included; nothing is inferred again |
+| The task is posted again with the same `input` | the stored one, evolutions included |
+| The task is posted again with any change in `input` | starts over at version 1, from the new `schema` or a new inference |
+| `DELETE /tasks/{id}` | removed |
 
-@dataclass(frozen=True)
-class ContractView:                     # read-only snapshot
-    version: int
-    fields: Mapping[str, FieldSpec]
-```
+A session started from Python doesn't store contracts: each run uses the declared schema or infers it.
 
-A policy only answers "evolve or not". It can't change the contract; changes go only through step 4.
+## Inside the code
 
-### API
+### How a source reads data
 
-- `GET /config/options` lists `schema_policies` (built-in rule fields, types, groups, and registered custom policies).
-- `DELETE /tasks/{id}` also removes the task's contract and violation counters.
+`BaseSource` has two ways of reading data:
+
+| Method | How | Speed |
+|---|---|---|
+| `read_typed()` | Pathway parses the messages with a `pw.Schema`, built from the contract. | Very fast. |
+| `read_untyped()` | One `data` column with each message as JSON text, which Stream DaQ then extracts and checks as it needs. | Slower: each message goes through Python. |
+
+Which one a task uses:
+
+| Case | Path |
+|---|---|
+| Monitoring off, native data | `read_typed()` |
+| Monitoring on (`SchemaCheck`) | `read_untyped()` |
+| Compact data | `read_untyped()` + decoder |
+| Schema inference (before the task starts) | `read_untyped()`, in a separate process |
+
+### Where to look
+
+In the order a task goes through them:
+
+| File (under `src/streamdaq/`) | What it holds |
+|---|---|
+| `schema/base.py` | `SchemaContract` and `SchemaField`: the contract, its Pathway types, and `evolve()` for the next version |
+| `io/sources/base.py` | `BaseSource`: reads `schema` and `infer_schema`, and has the two reading paths |
+| `io/decoders.py` | The compact data decoders, `evb` included |
+| `schema/inference.py` | `sample_records` and `infer_contract` |
+| `schema/check.py` | `SchemaCheck` and all its settings, policies included |
+| `schema/monitor.py` | `monitor`: splits the messages into valid rows and alerts. The only monitoring code that uses Pathway |
+| `schema/validate.py` | `issues`: every violation of one record |
+| `schema/throttle.py` | `Throttle`: applies `how_many` and `reset` |
+| `schema/evolution.py` | `Evolver`: counts violations, asks the policies and returns the next contract |
+| `tasks/base.py` | Starts the worker, runs `monitor` in it, and passes evolved contracts back on a queue |
+| `sessions/base.py` | Stores the contracts, and `apply_evolutions` hot-swaps the tasks |
+| `api/server.py` | `serve`: calls `apply_evolutions` twice a second |
+
+The end-to-end behavior is in `tests/integration/schema_integration/`.
 
 ## Known limitations
 
-- `how_many` counters live in the worker's memory, so they restart from zero when the worker restarts or is hot-swapped. As a result `reset: "never"` behaves like `"on_evolution"`.
-- A field that comes and goes is only limited by the `after_n` thresholds; there is no flapping detection.
-- Dropping a column changes the shape of the meta-stream, which can break sinks with a fixed table schema.
+- **No flapping detection.** A field that comes and goes is only limited by `after_n`.
 
-## Out of scope / follow-ups
+## Follow-ups
 
-- **Evolution events:** reporting each evolution in an output whose shape doesn't break alert consumers.
-- **Suppression visibility:** exposing `how_many` counters through the API.
-- **Persistent `how_many` counters** across restarts.
+- **Custom policies:** functions that decide on more than names and types, e.g. "at most 50 fields".
+- **Evolution events:** reporting each evolution in an output of its own.
+- **Suppression visibility:** exposing the `how_many` counts through the API.
+- **Storage:** replacing LMDB, so the worker can store an evolved contract itself and none is lost. After some research SQLite can be beneficial for this.
