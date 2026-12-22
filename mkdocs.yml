@@ -1,4 +1,6 @@
 site_name: Streamdaq Docs
+site_url: https://datalab-csd-auth.github.io/streamdaq/
+site_description: Plug-and-play data quality monitoring for unbounded streams.
 repo_url: https://github.com/Datalab-Csd-Auth/streamdaq
 repo_name: datalab/streamdaq
 theme:
@@ -61,6 +63,18 @@ plugins:
             members_order: alphabetical
             filters:
               - "!^_"
+  - llmstxt:
+      full_output: llms-full.txt
+      markdown_description: |
+        Stream DaQ is an open-source Python framework for data quality monitoring of unbounded data streams.
+      sections:
+        Getting Started:
+          - index.md: Project overview
+          - notebooks/starting_example.ipynb: First runnable example
+        User Guide:
+          - user-guide/*.md
+        Concepts:
+          - concepts/*.md
 markdown_extensions:
   - admonition
   - attr_list
