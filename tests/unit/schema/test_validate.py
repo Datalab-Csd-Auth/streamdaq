@@ -45,7 +45,10 @@ class TestIssues:
                 {"ts": True, "t": 2.0},
                 {"field": "ts", "kind": "type_mismatch", "expected": "int", "got": "bool"},
             ),
-            ({"ts": 1, "t": 2.0, "extra": 1}, {"field": "extra", "kind": "unexpected"}),
+            (
+                {"ts": 1, "t": 2.0, "extra": 1},
+                {"field": "extra", "kind": "unexpected", "got": "int"},
+            ),
         ],
     )
     def test_each_kind(self, record, issue):

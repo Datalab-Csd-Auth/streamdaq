@@ -107,3 +107,13 @@ class TestFromJson:
     def test_an_absent_optional_field_reads_as_none(self):
         table = self._typed([{"a": 1}], {"a": _field("int"), "b": _field("str", False, True)})
         assert pw.debug.table_to_pandas(table).iloc[0]["b"] is None
+
+
+class TestEvolve:
+    def test_changes_set_or_drop_fields_in_the_next_version(self):
+        contract = SchemaContract.from_params({"a": _field("int"), "b": _field("int")})
+        new = SchemaField(type="str", required=False, nullable=True)
+        evolved = contract.evolve({"a": None, "b": new, "c": new})
+        assert evolved == SchemaContract(fields={"b": new, "c": new}, version=2)
+        # The original is untouched
+        assert (list(contract.fields), contract.version) == (["a", "b"], 1)

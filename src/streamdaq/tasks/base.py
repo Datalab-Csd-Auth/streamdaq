@@ -4,6 +4,7 @@ import operator
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import reduce
+from multiprocessing.queues import Queue
 from pathlib import Path
 from typing import Any, Self
 
@@ -25,7 +26,11 @@ from streamdaq.temporal.windows.commons import WINDOW_END_COLUMN_NAME, WINDOW_ST
 from streamdaq.windows.base import Window
 
 
-def _run_task_in_worker(files_path: str | None, task_payload: bytes) -> None:
+def _run_task_in_worker(
+    files_path: str | None,
+    task_payload: bytes,
+    evolutions: Queue | None = None,
+) -> None:
     # Reload user files before deserializing the task for MacOS multiprocessing compatibility
     if files_path:
         load_additional_files(files_path)
@@ -33,6 +38,7 @@ def _run_task_in_worker(files_path: str | None, task_payload: bytes) -> None:
     task = dill.loads(task_payload)
     if isinstance(task.input, BaseSource):
         task.input.files_path = files_path
+    task._evolutions = evolutions
     task._pw_task_worker_function()
 
 
@@ -62,6 +68,7 @@ class Task:
         self.instant_table: pw.Table | None = None
         self.window_table: pw.Table | None = None
         self._pw_process: multiprocessing.Process | None = None
+        self._evolutions: Queue | None = None
         self._resume_instant_watermark: int | None = None
         self._resume_window_watermark: int | None = None
         if self.schema_check is not None:
@@ -119,16 +126,21 @@ class Task:
         gracefully_kill(self._pw_process, timeout_seconds)
 
     def _start_pw_process(self) -> None:
-        # Inferred here, before the worker starts, so the worker gets the contract with the task
+        # Schema inference, before the worker starts, so the worker gets the contract with the task
         if isinstance(self.input, BaseSource) and self.input.contract is None:
             if self.input.infer_schema:
                 records = sample_records(
                     self.input, **self.input.infer_schema, files_path=self.files_path
                 )
                 self.input.contract = infer_contract(records)
+        self._evolutions = None
         task_payload = dill.dumps(self)
+        # The worker puts an evolved contract here; a queue can't go through dill, so it's an arg.
+        # Only `streamdaq serve` reads it, so a Python session never evolves
+        if self.schema_check is not None and self.schema_check.evolves():
+            self._evolutions = multiprocessing.Queue()
         self._pw_process = multiprocessing.Process(
-            target=_run_task_in_worker, args=(self.files_path, task_payload)
+            target=_run_task_in_worker, args=(self.files_path, task_payload, self._evolutions)
         )
         self._pw_process.start()
 
@@ -141,7 +153,12 @@ class Task:
         schema_alerts_table = None
         if self.schema_check is not None:
             # Monitor schema
-            table, schema_alerts_table = monitor(self.input, self.schema_check)
+            on_evolve = self._evolutions.put if self._evolutions is not None else None
+            # The task itself holds the window and group columns
+            column_users = [self, *self.instant_checks, *(c.measure for c in self.window_checks)]
+            table, schema_alerts_table = monitor(
+                self.input, self.schema_check, on_evolve, column_users
+            )
             schema_alerts_table = self.__add_streamdaq_metadata(schema_alerts_table)
         else:
             table = self.input(**self.input_kwargs)
@@ -329,9 +346,11 @@ class Task:
 
     def __add_streamdaq_metadata(self, table: pw.Table) -> pw.Table:
         if self.include_streamdaq_metadata:
-            return table.with_columns(
-                _streamdaq_metadata=pw.Json({"task_name": self.name, "task_version": self.version})
-            )
+            metadata = {"task_name": self.name, "task_version": self.version}
+            # Alerts and results then say which schema version they were checked against
+            if self.schema_check is not None:
+                metadata["contract_version"] = self.input.contract.version
+            return table.with_columns(_streamdaq_metadata=pw.Json(metadata))
         return table
 
     def __collect_reduce_measurement_assessment_kwargs(

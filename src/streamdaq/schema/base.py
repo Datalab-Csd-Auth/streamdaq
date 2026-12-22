@@ -1,4 +1,4 @@
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 import pathway as pw
 from pydantic import BaseModel, StrictBool, ValidationError
@@ -15,13 +15,13 @@ class SchemaField(BaseModel, frozen=True, extra="forbid"):
 
 
 class SchemaContract(BaseModel, frozen=True, extra="forbid"):
-    """A schema contract. Give it to an input's `schema` param, or give that param a dict."""
+    """A schema contract."""
 
     fields: dict[str, SchemaField]
     version: int = 1
 
     @classmethod
-    def from_params(cls, params: dict[str, Any]) -> "SchemaContract":
+    def from_params(cls, params: dict[str, Any]) -> Self:
         """A declared schema. Every field is an object with exactly `type`, `required` and
         `nullable`, so a schema has one way to be written."""
         fields = {}
@@ -36,6 +36,16 @@ class SchemaContract(BaseModel, frozen=True, extra="forbid"):
                 )
                 raise ValueError(f"Schema field '{name}': {reasons}") from None
         return cls(fields=fields)
+
+    def evolve(self, changes: dict[str, SchemaField | None]) -> Self:
+        """The next version of the contract: each change sets a field, or drops it when None."""
+        fields = dict(self.fields)
+        for name, field in changes.items():
+            if field is None:
+                fields.pop(name, None)
+            else:
+                fields[name] = field
+        return self.model_copy(update={"fields": fields, "version": self.version + 1})
 
     def _to_pw_schema(self) -> type[pw.Schema]:
         """The contract as the schema a typed connector read parses with."""

@@ -83,3 +83,22 @@ class TestCompact:
     def test_a_message_the_decoder_cannot_read_is_malformed(self):
         source = _RawSource(['{"no_measurements": []}'], data_type="compact", decoder="evb")
         assert _alerts(source) == [{"issues": [{"kind": "malformed"}]}]
+
+
+class TestEvolution:
+    CHECK = SchemaCheck(
+        on_violations={"on_unexpected": {"evolve": {"after_n": 2, "policies": [{}]}}}
+    )
+    MESSAGES = ['{"ts": 1, "t": 2, "new": 1}'] * 3
+
+    def test_the_evolved_contract_is_reported_once(self):
+        evolved = []
+        _, alerts = monitor(_RawSource(self.MESSAGES), self.CHECK, evolved.append)
+        pw.debug.table_to_dicts(alerts)
+        assert [(contract.version, list(contract.fields)) for contract in evolved] == [
+            (2, ["ts", "t", "new"])
+        ]
+
+    def test_an_evolving_violation_still_alerts(self):
+        # Without `on_evolve` nothing evolves either, as in a Python session
+        assert len(_alerts(_RawSource(self.MESSAGES), self.CHECK)) == 3

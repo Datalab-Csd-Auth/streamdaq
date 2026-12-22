@@ -49,7 +49,7 @@ All endpoints start with `/api/v1`.
 | `DELETE` | `/tasks/{name}` | Stop and remove a task. |
 | `GET` | `/session` | Server status: number of tasks and Stream DaQ version. |
 | `GET` | `/heartbeat` | `{"status": "OK", "service": "streamdaq"}` if the server is up. |
-| `GET` | `/config/options` | Everything you can use in a task: sources, sinks, windows, instant checks and measures, including custom ones. |
+| `GET` | `/config/options` | Everything you can use in a task: sources, sinks, windows, instant checks and measures, including custom ones, and the conditions, types and groups of schema policies. |
 
 ### Creating and updating tasks
 

@@ -85,6 +85,18 @@ class TestServe:
         instance.start_in_thread.assert_called_once()
         thread.join.assert_called_once_with(server._SERVER_SUPERVISE_INTERVAL_SECONDS)
 
+    def test_evolutions_are_applied_on_every_supervise_tick(self, monkeypatch, tmp_path):
+        monkeypatch.chdir(tmp_path)
+        session = Session()
+        session.apply_evolutions = MagicMock()
+        thread = MagicMock()
+        thread.is_alive.side_effect = [True, True, False]
+        self._patch_server(monkeypatch, thread)
+
+        serve(session, host="127.0.0.1", port=8123)
+
+        assert session.apply_evolutions.call_count == 2
+
     def test_forwards_host_port_and_kwargs_to_uvicorn_config(self, monkeypatch, tmp_path):
         monkeypatch.chdir(tmp_path)
         session = Session()

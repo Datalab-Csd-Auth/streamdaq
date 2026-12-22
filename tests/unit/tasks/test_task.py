@@ -1,5 +1,6 @@
 import json
 import multiprocessing
+import queue
 from unittest.mock import MagicMock, patch
 
 import dill
@@ -14,6 +15,7 @@ from streamdaq.io.sources import JsonlinesSource, ParquetSource
 from streamdaq.measures.registry import MEASURE_REGISTRY
 from streamdaq.orchestration.utils import load_additional_files
 from streamdaq.schema import SchemaCheck
+from streamdaq.schema.evolution import Evolver
 from streamdaq.tasks.base import Task, _run_task_in_worker
 from streamdaq.tasks.task_output import TaskOutput
 
@@ -409,7 +411,11 @@ class TestSchemaCheck:
         ]
         assert [(row["t"], row["t_ok"]) for row in results] == [(1.0, True)]
         assert [alert["issues"][0]["kind"] for alert in alerts] == ["type_mismatch"]
-        assert alerts[0]["_streamdaq_metadata"] == {"task_name": "t", "task_version": 1}
+        assert alerts[0]["_streamdaq_metadata"] == {
+            "task_name": "t",
+            "task_version": 1,
+            "contract_version": 1,
+        }
 
     def test_task_output_sends_alerts_to_meta_stream_and_errors_only(self, tmp_path):
         written = {}
@@ -457,3 +463,68 @@ class TestSchemaInference:
         ):
             task._start_pw_process()
         sample.assert_not_called()
+
+
+class TestSchemaEvolution:
+    """The worker reports an evolved contract on the queue it was started with."""
+
+    _EVOLVE = {"after_n": 2, "policies": [{}]}
+
+    def _task(self, tmp_path, lines: list[str], kind: str) -> Task:
+        path = tmp_path / "in.jsonl"
+        path.write_text("\n".join(lines) + "\n")
+        schema = {"ts": _INT_FIELD, "t": _INT_FIELD, "extra": _INT_FIELD}
+        return Task(
+            name="t",
+            input=JsonlinesSource({"path": str(path), "mode": "static", "schema": schema}),
+            output=pw.io.jsonlines.write,
+            output_kwargs={"filename": str(tmp_path / "q.jsonl")},
+        ).add_checks(
+            InRange(name="t_ok", column="t", low=0, high=5),
+            SchemaCheck(on_violations={f"on_{kind}": {"evolve": self._EVOLVE}}),
+        )
+
+    @pytest.mark.parametrize("evolves", [True, False])
+    def test_only_an_evolving_check_gets_a_queue(self, tmp_path, evolves):
+        task = self._task(tmp_path, [], "missing")
+        if not evolves:
+            task.schema_check = SchemaCheck()
+        with patch("streamdaq.tasks.base.multiprocessing.Process") as process:
+            task._start_pw_process()
+        assert (task._evolutions is not None) is evolves
+        assert process.call_args.kwargs["args"][-1] is task._evolutions
+
+    def test_the_contract_crosses_the_process_boundary(self, tmp_path):
+        lines = ['{"ts": 1, "t": 1, "extra": 1, "new": 1}'] * 2
+        ctx = multiprocessing.get_context("spawn")
+        evolutions = ctx.Queue()
+        payload = dill.dumps(self._task(tmp_path, lines, "unexpected"))
+        process = ctx.Process(target=_run_task_in_worker, args=(None, payload, evolutions))
+        process.start()
+        try:
+            evolved = evolutions.get(timeout=60)
+        finally:
+            process.join(60)
+        assert process.exitcode == 0
+        assert (evolved.version, list(evolved.fields)) == (2, ["ts", "t", "extra", "new"])
+
+    @pytest.mark.parametrize(
+        "line, evolves", [('{"ts": 1, "t": 1}', True), ('{"ts": 1, "extra": 1}', False)]
+    )
+    def test_a_column_a_check_uses_is_not_dropped(self, tmp_path, line, evolves):
+        task = self._task(tmp_path, [line] * 2, "missing")
+        task._evolutions = queue.Queue()
+        task._pw_task_worker_function()
+        assert task._evolutions.empty() is not evolves
+
+    @pytest.mark.parametrize("column", ["windowby_column", "groupby_column"])
+    def test_the_window_and_group_columns_are_not_dropped(self, tmp_path, column):
+        task = self._task(tmp_path, [], "missing")
+        setattr(task, column, "extra")
+        task._evolutions = queue.Queue()
+        with patch("streamdaq.tasks.base.monitor", side_effect=StopIteration) as monitor:
+            with pytest.raises(StopIteration):
+                task._pw_task_worker_function()
+        source, check, on_evolve, column_users = monitor.call_args.args
+        evolver = Evolver(check, source.contract, column_users)
+        assert {"t", "extra"} <= evolver.protected_columns

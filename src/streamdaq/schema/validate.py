@@ -30,7 +30,9 @@ def issues(record: dict[str, Any], contract: SchemaContract) -> list[dict[str, A
                 {"field": name, "kind": "type_mismatch", "expected": field.type, "got": value_type}
             )
     found.extend(
-        {"field": name, "kind": "unexpected"} for name in record if name not in contract.fields
+        {"field": name, "kind": "unexpected", "got": type_of(value)}
+        for name, value in record.items()
+        if name not in contract.fields
     )
     return found
 

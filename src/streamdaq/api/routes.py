@@ -11,6 +11,7 @@ from streamdaq.io.sinks.registry import SINK_REGISTRY
 from streamdaq.io.sources.registry import SOURCE_REGISTRY
 from streamdaq.measures.registry import MEASURE_REGISTRY
 from streamdaq.orchestration.utils import gracefully_kill
+from streamdaq.schema.check import POLICY_GROUPS, POLICY_TYPES, EvolvePolicy
 from streamdaq.temporal.windows.registry import WINDOW_REGISTRY
 
 if TYPE_CHECKING:
@@ -165,6 +166,9 @@ async def delete_task(task_id: str, session: SessionDependency) -> None:
     metadata_store = session.get_metadata_store()
     if task_id in metadata_store:
         del metadata_store[task_id]
+    contracts_store = session.get_contracts_store()
+    if task_id in contracts_store:
+        del contracts_store[task_id]
     session.delete_watermark_store(task_id)
 
 
@@ -172,14 +176,17 @@ async def delete_task(task_id: str, session: SessionDependency) -> None:
     "/config/options",
     summary="Get Configuration Options",
     tags=["Configuration"],
-    response_description="Available registered inputs, outputs, windows, checks, and measures.",
+    response_description="Available inputs, outputs, windows, checks, measures and policy options.",
 )
 async def get_config_options() -> dict[str, list[str]]:
-    """Return available registered option names for inputs, outputs, windows, and checks."""
+    """Return the option names for inputs, outputs, windows, checks and schema policies."""
     return {
         "inputs": sorted(list(SOURCE_REGISTRY.keys())),
         "outputs": sorted(list(SINK_REGISTRY.keys())),
         "windows": sorted(list(WINDOW_REGISTRY.keys())),
         "instant_checks": sorted(list(INSTANT_CHECK_REGISTRY.keys())),
         "measures": sorted(list(MEASURE_REGISTRY.keys())),
+        "policy_conditions": sorted(EvolvePolicy.model_fields),
+        "policy_types": sorted(POLICY_TYPES),
+        "policy_groups": sorted(POLICY_GROUPS),
     }
