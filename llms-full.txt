@@ -1,0 +1,1877 @@
+# Streamdaq Docs
+
+> Plug-and-play data quality monitoring for unbounded streams.
+
+Stream DaQ is an open-source Python framework for data quality monitoring of unbounded data streams.
+
+
+# Getting Started
+
+# Streamdaq v2
+
+*Data quality monitoring for unbounded streams. **Made eas~~y~~ier.***
+
+### Installation
+
+```
+pip install streamdaq
+```
+
+Annotate
+
+You can verify installation with `pip show streamdaq`. You can download a specific version with `pip install --update streamdaq==<your_desired_version>`.
+
+### TL;DR
+
+`streamdaq` allows you to monitor the quality of your data streams in just a few lines of Python code. Before we dive into the details, here is a complete example. Easy, isn't it? (1)
+
+1. This is an example annotation in **plain text**.
+
+```
+# pip install streamdaq
+import pathway as pw
+
+from streamdaq.checks import InRange, WindowDataQualityCheck
+from streamdaq.measures import Count, DistinctCount, MostFrequent
+from streamdaq.sessions import Session
+from streamdaq.tasks import Task
+
+
+def is_seven_frequent(most_frequent: tuple) -> bool:
+    return 7 in most_frequent
+
+
+# Step 2: Create a monitoring task that reads the stream and prints the results
+task = Task(
+    name="interactions",
+    input=read_stream,  # (2)!
+    output=output_sink,  # (1)!
+    windowby_column="timestamp",
+    include_window_bounds=True,  # (3)!
+)
+
+# Step 3: Define what Data Quality means for you
+# Per-row checks, evaluated on every incoming element
+task.add_instant_checks(
+    InRange(name="valid_events", column="interaction_events", low=0, high=10),
+)
+# Per-window checks, evaluated on every tumbling window of 10 time units
+task.add_window_checks(
+    WindowDataQualityCheck("interaction_count", Count("interaction_events"), "(5, 15]"),
+    WindowDataQualityCheck("my_freq", MostFrequent("interaction_events"), is_seven_frequent),
+    WindowDataQualityCheck("interaction_distinct", DistinctCount("interaction_events"), "<= 5"),
+    window=pw.temporal.tumbling(duration=10),
+)
+
+# Step 4: Kick-off monitoring and let Stream DaQ do the work while you focus on the important
+Session(tasks=[task]).start()
+```
+
+1. `output` accepts any function that takes a table. Here, every result row is printed as it arrives. Built-in sinks write to JSON Lines, Kafka, MQTT or Postgres instead.
+1. Any function that returns a Pathway table can be the input, for example one reading from Kafka or MQTT.
+1. Adds `window_start` and `window_end` as the first columns of every per-window result.
+1. Any output sink that emits a pw.Table
+
+Output
+
+```
+{'user_id': 'UserA', 'timestamp': 2, 'interaction_events': 3, 'valid_events': True}
+{'user_id': 'UserB', 'timestamp': 3, 'interaction_events': 7, 'valid_events': True}
+{'user_id': 'UserA', 'timestamp': 1, 'interaction_events': 7, 'valid_events': True}
+{'user_id': 'UserB', 'timestamp': 12, 'interaction_events': 4, 'valid_events': True}
+{'user_id': 'UserA', 'timestamp': 4, 'interaction_events': 12, 'valid_events': False}
+{'user_id': 'UserB', 'timestamp': 8, 'interaction_events': 7, 'valid_events': True}
+{'user_id': 'UserB', 'timestamp': 5, 'interaction_events': 5, 'valid_events': True}
+{'user_id': 'UserA', 'timestamp': 11, 'interaction_events': 2, 'valid_events': True}
+{'user_id': 'UserA', 'timestamp': 13, 'interaction_events': 4, 'valid_events': True}
+{'user_id': 'UserB', 'timestamp': 6, 'interaction_events': 7, 'valid_events': True}
+{'user_id': 'UserA', 'timestamp': 7, 'interaction_events': 9, 'valid_events': True}
+{'user_id': 'UserB', 'timestamp': 14, 'interaction_events': 1, 'valid_events': True}
+{'window_start': 0, 'window_end': 10, 'interaction_count': True, 'my_freq': True, 'interaction_distinct': True}
+{'window_start': 10, 'window_end': 20, 'interaction_count': False, 'my_freq': False, 'interaction_distinct': True}
+```
+
+# Getting Started[¶](#getting-started)
+
+This is the "Getting Started" streamdaq v2 notebook.
+
+In \[1\]:
+
+Copied!
+
+```
+!uv pip install --quiet streamdaq
+!uv pip show streamdaq
+```
+
+!uv pip install --quiet streamdaq !uv pip show streamdaq
+
+```
+error: No virtual environment found; run `uv venv` to create an environment, or
+       pass `--system` to install into a non-virtual environment
+```
+
+```
+Using Python 3.11.18 environment at: /opt/hostedtoolcache/Python/3.11.18/x64
+Name: streamdaq
+Version: 2.1.1
+Location: /opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages
+Requires: datasketch, datasketches, dill, fastapi, lmdb, pathway, pydantic, strenum, uvicorn
+Required-by:
+```
+
+In \[2\]:
+
+Copied!
+
+```
+# pip install streamdaq
+import multiprocessing
+
+import pathway as pw
+
+from streamdaq.checks import InRange, WindowDataQualityCheck
+from streamdaq.measures import Count, DistinctCount, MostFrequent
+from streamdaq.sessions import Session
+from streamdaq.tasks import Task
+
+
+def main():
+    # Step 1: Point Stream DaQ to your data stream (here, a tiny in-memory stream)
+    def read_stream() -> pw.Table:
+        return pw.debug.table_from_markdown(
+            """
+            user_id | timestamp | interaction_events
+            UserA   | 1         | 7
+            UserA   | 2         | 3
+            UserB   | 3         | 7
+            UserA   | 4         | 12
+            UserB   | 5         | 5
+            UserB   | 6         | 7
+            UserA   | 7         | 9
+            UserB   | 8         | 7
+            UserA   | 11        | 2
+            UserB   | 12        | 4
+            UserA   | 13        | 4
+            UserB   | 14        | 1
+            """
+        )
+
+    def is_seven_frequent(most_frequent: tuple) -> bool:
+        return 7 in most_frequent
+
+    def print_to_terminal(table: pw.Table) -> None:
+        pw.io.subscribe(table, on_change=lambda key, row, time, is_addition: print(row))
+
+    # Step 2: Create a monitoring task that reads the stream and prints the results
+    task = Task(
+        name="interactions",
+        input=read_stream,
+        output=print_to_terminal,
+        windowby_column="timestamp",
+        include_window_bounds=True,
+    )
+
+    # Step 3: Define what Data Quality means for you
+    # Per-row checks, evaluated on every incoming element
+    task.add_instant_checks(
+        InRange(name="valid_events", column="interaction_events", low=0, high=10),
+    )
+    # Per-window checks, evaluated on every tumbling window of 10 time units
+    task.add_window_checks(
+        WindowDataQualityCheck("interaction_count", Count("interaction_events"), "(5, 15]"),
+        WindowDataQualityCheck("my_freq", MostFrequent("interaction_events"), is_seven_frequent),
+        WindowDataQualityCheck("interaction_distinct", DistinctCount("interaction_events"), "<= 5"),
+        window=pw.temporal.tumbling(duration=10),
+    )
+
+    # Step 4: Kick-off monitoring and let Stream DaQ do the work while you focus on the important
+    Session(tasks=[task]).start()
+
+    # Only needed in Jupyter notebooks: wait for the monitoring to finish, so its results
+    # appear in the notebook. A plain Python script waits for it automatically on exit.
+    for process in multiprocessing.active_children():
+        process.join()
+
+
+if __name__ == "__main__":
+    main()
+```
+
+# pip install streamdaq
+
+import multiprocessing import pathway as pw from streamdaq.checks import InRange, WindowDataQualityCheck from streamdaq.measures import Count, DistinctCount, MostFrequent from streamdaq.sessions import Session from streamdaq.tasks import Task def main():
+
+# Step 1: Point Stream DaQ to your data stream (here, a tiny in-memory stream)
+
+def read_stream() -> pw.Table: return pw.debug.table_from_markdown( """ user_id | timestamp | interaction_events UserA | 1 | 7 UserA | 2 | 3 UserB | 3 | 7 UserA | 4 | 12 UserB | 5 | 5 UserB | 6 | 7 UserA | 7 | 9 UserB | 8 | 7 UserA | 11 | 2 UserB | 12 | 4 UserA | 13 | 4 UserB | 14 | 1 """ ) def is_seven_frequent(most_frequent: tuple) -> bool: return 7 in most_frequent def print_to_terminal(table: pw.Table) -> None: pw.io.subscribe(table, on_change=lambda key, row, time, is_addition: print(row))
+
+# Step 2: Create a monitoring task that reads the stream and prints the results
+
+task = Task( name="interactions", input=read_stream, output=print_to_terminal, windowby_column="timestamp", include_window_bounds=True, )
+
+# Step 3: Define what Data Quality means for you
+
+# Per-row checks, evaluated on every incoming element
+
+task.add_instant_checks( InRange(name="valid_events", column="interaction_events", low=0, high=10), )
+
+# Per-window checks, evaluated on every tumbling window of 10 time units
+
+task.add_window_checks( WindowDataQualityCheck("interaction_count", Count("interaction_events"), "(5, 15\]"), WindowDataQualityCheck("my_freq", MostFrequent("interaction_events"), is_seven_frequent), WindowDataQualityCheck("interaction_distinct", DistinctCount("interaction_events"), "\<= 5"), window=pw.temporal.tumbling(duration=10), )
+
+# Step 4: Kick-off monitoring and let Stream DaQ do the work while you focus on the important
+
+Session(tasks=[task]).start()
+
+# Only needed in Jupyter notebooks: wait for the monitoring to finish, so its results
+
+# appear in the notebook. A plain Python script waits for it automatically on exit.
+
+for process in multiprocessing.active_children(): process.join() if __name__ == "__main__": main()
+
+```
+{'user_id': 'UserA', 'timestamp': 2, 'interaction_events': 3, 'valid_events': True, '_streamdaq_metadata': pw.Json({'task_name': 'interactions', 'task_version': 1})}
+```
+
+```
+{'user_id': 'UserB', 'timestamp': 3, 'interaction_events': 7, 'valid_events': True, '_streamdaq_metadata': pw.Json({'task_name': 'interactions', 'task_version': 1})}
+```
+
+```
+{'user_id': 'UserA', 'timestamp': 1, 'interaction_events': 7, 'valid_events': True, '_streamdaq_metadata': pw.Json({'task_name': 'interactions', 'task_version': 1})}
+```
+
+```
+{'user_id': 'UserB', 'timestamp': 12, 'interaction_events': 4, 'valid_events': True, '_streamdaq_metadata': pw.Json({'task_name': 'interactions', 'task_version': 1})}
+```
+
+```
+{'user_id': 'UserA', 'timestamp': 4, 'interaction_events': 12, 'valid_events': False, '_streamdaq_metadata': pw.Json({'task_name': 'interactions', 'task_version': 1})}
+```
+
+```
+{'user_id': 'UserB', 'timestamp': 8, 'interaction_events': 7, 'valid_events': True, '_streamdaq_metadata': pw.Json({'task_name': 'interactions', 'task_version': 1})}
+```
+
+```
+{'user_id': 'UserB', 'timestamp': 5, 'interaction_events': 5, 'valid_events': True, '_streamdaq_metadata': pw.Json({'task_name': 'interactions', 'task_version': 1})}
+```
+
+```
+{'user_id': 'UserA', 'timestamp': 11, 'interaction_events': 2, 'valid_events': True, '_streamdaq_metadata': pw.Json({'task_name': 'interactions', 'task_version': 1})}
+```
+
+```
+{'user_id': 'UserA', 'timestamp': 13, 'interaction_events': 4, 'valid_events': True, '_streamdaq_metadata': pw.Json({'task_name': 'interactions', 'task_version': 1})}
+```
+
+```
+{'user_id': 'UserB', 'timestamp': 6, 'interaction_events': 7, 'valid_events': True, '_streamdaq_metadata': pw.Json({'task_name': 'interactions', 'task_version': 1})}
+```
+
+```
+{'user_id': 'UserA', 'timestamp': 7, 'interaction_events': 9, 'valid_events': True, '_streamdaq_metadata': pw.Json({'task_name': 'interactions', 'task_version': 1})}
+```
+
+```
+{'user_id': 'UserB', 'timestamp': 14, 'interaction_events': 1, 'valid_events': True, '_streamdaq_metadata': pw.Json({'task_name': 'interactions', 'task_version': 1})}
+```
+
+```
+{'window_start': 0, 'window_end': 10, 'interaction_count': True, 'my_freq': True, 'interaction_distinct': True, '_streamdaq_metadata': pw.Json({'task_name': 'interactions', 'task_version': 1})}
+```
+
+```
+{'window_start': 10, 'window_end': 20, 'interaction_count': False, 'my_freq': False, 'interaction_distinct': True, '_streamdaq_metadata': pw.Json({'task_name': 'interactions', 'task_version': 1})}
+```
+# User Guide
+
+# User Guide
+
+This guide walks through everything Stream DaQ can do today, from defining a single check to running many monitoring tasks behind a REST API.
+
+How Stream DaQ is organised
+
+A **task** reads a stream, applies **checks** to it, and writes the results to an **output**. A **session** runs one or more tasks, each in its own process. You can build tasks in Python, or send them as JSON to the **REST API**.
+
+```
+flowchart LR
+    S[Input source] --> I
+    S --> W
+    subgraph T[Task]
+        I[Instant checks]
+        W[Window checks]
+    end
+    I -->|per-row results| O1[Output]
+    W -->|per-window results| O2["Output (_window)"]
+```
+
+- **Tasks and Sessions**
+
+  ______________________________________________________________________
+
+  Define what to monitor, and run it.
+
+  [Read more](https://datalab-csd-auth.github.io/streamdaq/user-guide/tasks-and-sessions/index.md)
+
+- **Instant Checks**
+
+  ______________________________________________________________________
+
+  Check every incoming row: ranges, sets, patterns, comparisons.
+
+  [Read more](https://datalab-csd-auth.github.io/streamdaq/user-guide/instant-checks/index.md)
+
+- **Window Checks**
+
+  ______________________________________________________________________
+
+  Check groups of rows over time: windows, grouping, late data.
+
+  [Read more](https://datalab-csd-auth.github.io/streamdaq/user-guide/window-checks/index.md)
+
+- **Measures**
+
+  ______________________________________________________________________
+
+  The full list of built-in measures for window checks.
+
+  [Read more](https://datalab-csd-auth.github.io/streamdaq/user-guide/measures/index.md)
+
+- **Assessments**
+
+  ______________________________________________________________________
+
+  How to say what a "good" value is with `must_be`.
+
+  [Read more](https://datalab-csd-auth.github.io/streamdaq/user-guide/assessments/index.md)
+
+- **Inputs and Outputs**
+
+  ______________________________________________________________________
+
+  Read from Kafka, MQTT, files and more; write results anywhere.
+
+  [Read more](https://datalab-csd-auth.github.io/streamdaq/user-guide/inputs-and-outputs/index.md)
+
+- **Compact Data**
+
+  ______________________________________________________________________
+
+  Monitor compact IoT messages in the EVB format.
+
+  [Read more](https://datalab-csd-auth.github.io/streamdaq/user-guide/compact-data/index.md)
+
+- **Custom Code**
+
+  ______________________________________________________________________
+
+  Your own measures, assessments, sources and sinks.
+
+  [Read more](https://datalab-csd-auth.github.io/streamdaq/user-guide/custom-code/index.md)
+
+- **REST API and CLI**
+
+  ______________________________________________________________________
+
+  Run Stream DaQ as a service and manage tasks over HTTP.
+
+  [Read more](https://datalab-csd-auth.github.io/streamdaq/user-guide/rest-api/index.md)
+
+- **Hot-swapping and Persistence**
+
+  ______________________________________________________________________
+
+  Change running tasks and survive restarts.
+
+  [Read more](https://datalab-csd-auth.github.io/streamdaq/user-guide/hot-swapping/index.md)
+
+- **Logging**
+
+  ______________________________________________________________________
+
+  Control Stream DaQ's own logs.
+
+  [Read more](https://datalab-csd-auth.github.io/streamdaq/user-guide/logging/index.md)
+
+- **Advanced Examples**
+
+  ______________________________________________________________________
+
+  Complete examples combining several features.
+
+  [Read more](https://datalab-csd-auth.github.io/streamdaq/user-guide/advanced-examples/index.md)
+
+- **Good to Know**
+
+  ______________________________________________________________________
+
+  Practical notes, such as running tasks in Jupyter.
+
+  [Read more](https://datalab-csd-auth.github.io/streamdaq/user-guide/good-to-know/index.md)
+
+# Advanced Examples
+
+Complete examples that combine several features.
+
+## Grouping by several columns
+
+[`groupby_column`](https://datalab-csd-auth.github.io/streamdaq/user-guide/window-checks/#grouping) takes a single column. To check each combination of several columns separately, for example each unit **of each plant**, add a column that combines them, and group by that column.
+
+This task checks every plant and unit separately, in 1-minute windows, waiting 5 seconds for late readings:
+
+```
+import pathway as pw
+
+from streamdaq.checks import WindowDataQualityCheck
+from streamdaq.measures import Count, Mean, StandardDeviation
+from streamdaq.sessions import Session
+from streamdaq.tasks import Task
+
+
+class Reading(pw.Schema):
+    timestamp: int  # epoch milliseconds
+    plant: str
+    unit_id: str
+    temperature: float
+
+
+def _group_key(*values: str | None) -> tuple[str | None, ...]:
+    return tuple(values)
+
+
+def read_stream() -> pw.Table:
+    readings = pw.io.jsonlines.read("readings.jsonl", schema=Reading, mode="streaming")
+    # One column combining the plant and the unit, e.g. ("P001", "012332")
+    group = pw.apply_with_type(_group_key, tuple[str | None, ...], readings.plant, readings.unit_id)
+    return readings.with_columns(group=group)
+
+
+task = Task(
+    name="per_plant_and_unit",
+    input=read_stream,
+    output=pw.io.jsonlines.write,
+    output_kwargs={"filename": "quality.jsonl"},
+    windowby_column="timestamp",
+    groupby_column="group",
+    wait_for_late=5_000,
+)
+task.add_window_checks(
+    WindowDataQualityCheck("reading_count", Count("temperature")),
+    WindowDataQualityCheck("enough_readings", Count("temperature"), ">= 6"),
+    WindowDataQualityCheck("mean_temperature", Mean("temperature", precision=1)),
+    WindowDataQualityCheck("stable_temperature", StandardDeviation("temperature"), "<= 2"),
+    window=pw.temporal.tumbling(duration=60_000),
+)
+
+if __name__ == "__main__":
+    Session(tasks=[task]).start()
+```
+
+Over the REST API, the combined column is added by a [custom source](https://datalab-csd-auth.github.io/streamdaq/user-guide/custom-code/#sources). This one reads [EVB data](https://datalab-csd-auth.github.io/streamdaq/user-guide/compact-data/index.md) from MQTT and combines the tags listed in `group_by_tags`:
+
+evb_group_by_tags.py
+
+```
+import pathway as pw
+
+from streamdaq.custom import source
+from streamdaq.io.utils import ensure_unique_mqtt_client_id
+from streamdaq.schema.evb.definitions import EVBSchema
+
+
+def _group_key(*tag_values: str | None) -> tuple[str | None, ...]:
+    return tuple(tag_values)
+
+
+@source(name="mqtt_evb_grouped", data_format="compact")
+def mqtt_evb_grouped(uri: str, topic: str, group_by_tags: list[str]):
+    uri = ensure_unique_mqtt_client_id(uri)
+    raw_table = pw.io.mqtt.read(uri=uri, topic=topic, format="json", schema=EVBSchema)
+
+    def post_transform(native_table: pw.Table) -> pw.Table:
+        # Tags can be missing from a message, so their columns may hold None
+        tag_columns = [native_table[tag] for tag in group_by_tags]
+        group = pw.apply_with_type(_group_key, tuple[str | None, ...], *tag_columns)
+        return native_table.with_columns(group=group)
+
+    return raw_table, post_transform
+```
+
+Start the server with it loaded, `streamdaq serve --files evb_group_by_tags.py`, and send:
+
+```
+[{
+  "name": "per_plant_and_unit",
+  "input": {
+    "type": "mqtt_evb_grouped",
+    "params": {
+      "connector_params": {
+        "uri": "mqtt://127.0.0.1:1883",
+        "topic": "evb/data",
+        "group_by_tags": ["plant", "unit_id"]
+      }
+    }
+  },
+  "output": {"type": "jsonlines", "params": {"filename": "quality.jsonl"}},
+  "wait_for_late": 5000,
+  "window_checks_config": {
+    "windowby_column": "time",
+    "groupby_column": "group",
+    "window": {"type": "tumbling", "params": {"duration": 60000}},
+    "checks": [
+      {"name": "reading_count", "measure": {"type": "Count", "params": {"column": "time"}}},
+      {"name": "enough_readings", "measure": {"type": "Count", "params": {"column": "time"}}, "must_be": ">= 6"}
+    ]
+  }
+}]
+```
+
+Each window result names its group, so you can tell the plants and units apart:
+
+```
+{"window_start": 0, "window_end": 60000, "group": ["P001", "012332"], "reading_count": 12, "enough_readings": true, ...}
+{"window_start": 0, "window_end": 60000, "group": ["P001", "012385"], "reading_count": 4, "enough_readings": false, ...}
+```
+
+A value missing from a row, such as an EVB message without a `unit_id` tag, shows as `null` in the group, and forms a group of its own.
+
+# Assessments
+
+An assessment decides whether a value is good. It's given as `must_be`, which is applied in both [window checks](https://datalab-csd-auth.github.io/streamdaq/user-guide/window-checks/index.md) and [instant checks](https://datalab-csd-auth.github.io/streamdaq/user-guide/instant-checks/index.md). The result column then holds `True` or `False`.
+
+`must_be` can be written in four ways.
+
+## Comparisons
+
+An operator followed by a number:
+
+| `must_be` | `True` when the value is |
+| --------- | ------------------------ |
+| `">= 5"`  | at least 5               |
+| `"> 5"`   | more than 5              |
+| `"<= 5"`  | at most 5                |
+| `"< 5"`   | less than 5              |
+| `"== 5"`  | exactly 5                |
+
+Spaces are optional (`">=5"` works too), and decimals are allowed (`"<= 0.25"`).
+
+Note
+
+There's no "not equal" operator. Use a function (below) for `value != 5`.
+
+## Ranges
+
+Two numbers in brackets. A square bracket includes the bound, a round bracket excludes it:
+
+| `must_be`   | `True` when the value is       |
+| ----------- | ------------------------------ |
+| `"[1, 5]"`  | between 1 and 5, both included |
+| `"(1, 5)"`  | between 1 and 5, both excluded |
+| `"[1, 5)"`  | at least 1 and less than 5     |
+| `"(5, 15]"` | more than 5 and at most 15     |
+
+The lower bound must be smaller than the upper bound.
+
+## Functions
+
+Any function that takes the value and returns `True` or `False`:
+
+```
+def is_seven_frequent(most_frequent: tuple) -> bool:
+    return 7 in most_frequent
+
+
+WindowDataQualityCheck("seven_is_common", MostFrequent("events"), is_seven_frequent)
+```
+
+Functions are useful for values that aren't single numbers, such as the tuple from `MostFrequent` or the dictionary from `Percentiles`.
+
+## Registered assessments
+
+An assessment registered with `@assessment` can be used by its **name**. This is how custom assessments are used from the [REST API](https://datalab-csd-auth.github.io/streamdaq/user-guide/rest-api/index.md), where functions can't be sent:
+
+```
+from streamdaq.custom import assessment
+
+
+@assessment(name="IsWithinTolerance")
+def is_within_tolerance(value: float) -> bool:
+    return abs(value) <= 5
+
+
+WindowDataQualityCheck("drop_ok", MaxDelta("temperature", time_column="timestamp"), "IsWithinTolerance")
+```
+
+See [Custom Code](https://datalab-csd-auth.github.io/streamdaq/user-guide/custom-code/#assessments). If a name is both registered and looks like a comparison or range, the registered assessment wins.
+
+## Checking several conditions
+
+A check has one `must_be`. To test several conditions on the same measure, add one check per condition:
+
+```
+WindowDataQualityCheck("not_too_few", Count("temperature"), ">= 5"),
+WindowDataQualityCheck("not_too_many", Count("temperature"), "<= 100"),
+```
+
+or combine them in one range (`"[5, 100]"`) or function.
+
+# Compact Data
+
+Stream DaQ can monitor **compact** IoT messages in the **EVB** (Event Bus) format, where one message carries several measurements at once. Stream DaQ unpacks them into ordinary rows and columns, so all checks work on them as usual. See [Compact vs Native Data Formats](https://datalab-csd-auth.github.io/streamdaq/concepts/compact-vs-native-data/index.md) for the background.
+
+## The EVB format
+
+An EVB message
+
+```
+{
+  "measurements": [
+    {
+      "name": "TemperatureHumidity",
+      "tags": {"plant": "StreamdaqFactory", "unit_id": "012332"},
+      "type": "Points",
+      "fields": ["time", "temperature", "humidity"],
+      "values": [
+        [1645334535000, 60, 55],
+        [1645338135000, 62, 54]
+      ]
+    }
+  ]
+}
+```
+
+| Part     | Meaning                                                                                                                                                                             |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fields` | The column names. The **first one must be `time`**.                                                                                                                                 |
+| `values` | One list per reading, in the same order as `fields`. The time is in **epoch milliseconds** (13 digits).                                                                             |
+| `tags`   | Text labels that apply to all readings of the measurement, e.g. the plant and unit. A measurement without `tags` is still read, with empty tag columns, but is reported as invalid. |
+| `type`   | Optional. `Points`, `Report`, `Metadata`, `State`, `Configuration` or `Unknown`.                                                                                                    |
+
+Key names are matched regardless of case and surrounding spaces, so `Name`, `FIELDS` or `" fields"` work too.
+
+## From messages to rows
+
+Each reading in `values` becomes **one row**. The message above becomes:
+
+| `time`        | `temperature` | `humidity` | `plant`          | `unit_id` | `name`              | `type` | `validation_errors_report` |
+| ------------- | ------------- | ---------- | ---------------- | --------- | ------------------- | ------ | -------------------------- |
+| 1645334535000 | 60            | 55         | StreamdaqFactory | 012332    | TemperatureHumidity | Points | `null`                     |
+| 1645338135000 | 62            | 54         | StreamdaqFactory | 012332    | TemperatureHumidity | Points | `null`                     |
+
+- **Fields** become columns, and **each tag** becomes a text column.
+- **`validation_errors_report`** is `null` for a valid message. For an invalid one, it describes what's wrong, and the row is still kept, so you can check for it.
+
+A message is invalid if, for example, its first field isn't `time`, a reading has a different number of values than there are fields, or a time doesn't have 13 digits.
+
+Values are assigned to columns by **field name**, so producers can send the fields in any order.
+
+## Schema discovery
+
+You don't need to describe the columns of compact data: Stream DaQ **discovers them from the first valid message** it receives. It waits up to 20 seconds; if no valid message arrives by then, the task fails with a timeout error. For streams that send less often, raise the wait with the source's `timeout` setting, in seconds.
+
+The discovered columns are fixed from then on. Fields or tags that only appear in later messages don't become columns.
+
+### Declaring the schema
+
+To skip discovery, give the columns in the source's `schema` setting, either flat like native data or with fields and tags apart:
+
+```
+"schema": {"temperature": "float", "humidity": "float", "plant": "str", "unit_id": "str"}
+```
+
+```
+"schema": {
+  "fields": {"temperature": "float", "humidity": "float"},
+  "tags": {"plant": "str", "unit_id": "str"}
+}
+```
+
+Leave out `time`: it is always added. Only the listed fields and tags become columns, and tags must be `"str"`.
+
+## Monitoring EVB data
+
+Set `data_type` to `"compact"` in the source's settings, and use `time` as the time column. Durations are in milliseconds:
+
+POST /api/v1/bulk_create
+
+```
+[{
+  "name": "evb_quality",
+  "input": {
+    "type": "mqtt",
+    "params": {
+      "data_type": "compact",
+      "connector_params": {"uri": "mqtt://127.0.0.1:1883", "topic": "evb/data"}
+    }
+  },
+  "output": {"type": "jsonlines", "params": {"filename": "evb_quality.jsonl"}},
+  "window_checks_config": {
+    "windowby_column": "time",
+    "groupby_column": "unit_id",
+    "window": {"type": "tumbling", "params": {"duration": 5000}},
+    "checks": [
+      {"name": "enough_readings", "measure": {"type": "Count", "params": {"column": "time"}}, "must_be": ">= 1"}
+    ]
+  }
+}]
+```
+
+The sources that support compact data are `mqtt`, `kafka` and `python_connector`, plus [custom sources](https://datalab-csd-auth.github.io/streamdaq/user-guide/custom-code/#sources) declared with `data_format="compact"`.
+
+## Grouping by tags
+
+Tags become ordinary columns, so you can check each unit separately with `"groupby_column": "unit_id"`. To group by **several** tags, for example each unit of each plant, see [Advanced Examples](https://datalab-csd-auth.github.io/streamdaq/user-guide/advanced-examples/#grouping-by-several-columns).
+
+## Test data
+
+`EVBMockStream` generates EVB messages for testing, including some deliberately invalid ones. Use it through the `python_connector` source:
+
+```
+"input": {
+  "type": "python_connector",
+  "params": {
+    "data_type": "compact",
+    "module": "streamdaq.schema.evb.mock_generator",
+    "class_name": "EVBMockStream",
+    "connector_params": {"nof_messages": 100, "sleep_between_sec": 0.1}
+  }
+}
+```
+
+| Setting                    | Default        |
+| -------------------------- | -------------- |
+| `nof_messages`             | `10`           |
+| `nof_non_time_fields`      | `15`           |
+| `sleep_between_sec`        | `0.0`          |
+| `values_min`, `values_max` | `0.0`, `100.0` |
+| `round_values`             | `2`            |
+
+# Custom Code
+
+When the built-in pieces aren't enough, you can add your own **measures**, **assessments**, **sources** and **sinks** with decorators from `streamdaq.custom`. Once registered, they can be used by name, including from the [REST API](https://datalab-csd-auth.github.io/streamdaq/user-guide/rest-api/index.md).
+
+## Measures
+
+`@measure` turns a function into a measure for [window checks](https://datalab-csd-auth.github.io/streamdaq/user-guide/window-checks/index.md). The function receives the window's values, one sequence per column, and returns the measured value:
+
+```
+from typing import Any
+
+from streamdaq.custom import measure
+
+
+@measure(columns=["time", "measurement", "status"], name="MaxDropBetweenOkReadings", sort_by_column="time")
+def max_drop_between_ok_readings(data: dict[str, Any]) -> float:
+    """Largest drop in `measurement` between consecutive OK readings."""
+    ok_values = [m for m, s in zip(data["measurement"], data["status"]) if s == "OK"]
+    drops = [previous - current for previous, current in zip(ok_values, ok_values[1:])]
+    return max(drops) if drops else 0.0
+```
+
+| Setting          | Meaning                                                                    |
+| ---------------- | -------------------------------------------------------------------------- |
+| `columns`        | The columns the function needs. `data` has one entry per column.           |
+| `name`           | The measure's name; defaults to the function's name. Used in API payloads. |
+| `sort_by_column` | If set, all columns are sorted together by this column, e.g. time.         |
+| `desc`           | Sort in descending order (default `False`).                                |
+
+`@measure` turns the function into a measure **class**. Create it **without arguments**:
+
+```
+WindowDataQualityCheck("max_drop", max_drop_between_ok_readings(), "<= 5")
+```
+
+In an API payload, use its name with empty `params`: `"measure": {"type": "MaxDropBetweenOkReadings", "params": {}}`.
+
+## Assessments
+
+`@assessment` registers a function as a named [assessment](https://datalab-csd-auth.github.io/streamdaq/user-guide/assessments/index.md):
+
+```
+from streamdaq.custom import assessment
+
+
+@assessment(name="IsWithinTolerance")
+def is_within_tolerance(value: float) -> bool:
+    return abs(value) <= 5 or value > 100
+```
+
+Use it with `must_be="IsWithinTolerance"`, in Python or in an API payload.
+
+## Sources
+
+`@source` registers a function that creates the input table. Its keyword arguments come from the payload's `connector_params`, or, without it, from the other params except `data_type`, `schema` and `timeout`, which Stream DaQ uses itself. The decorator's `data_format` decides whether the source is native or compact.
+
+The function returns a `pw.Table`:
+
+```
+import pathway as pw
+
+from streamdaq.custom import source
+
+
+class Reading(pw.Schema):
+    timestamp: int
+    temperature: float
+
+
+@source(name="readings_from_kafka")
+def readings_from_kafka(bootstrap_servers: str, topic: str):
+    return pw.io.kafka.read(
+        rdkafka_settings={"bootstrap.servers": bootstrap_servers, "group.id": "streamdaq"},
+        topic=topic,
+        format="json",
+        schema=Reading,
+    )
+```
+
+With `data_format="compact"`, the function returns the raw EVB table **and** a function that Stream DaQ applies after converting the data to rows and columns:
+
+```
+import pathway as pw
+
+from streamdaq.custom import source
+from streamdaq.io.utils import ensure_unique_mqtt_client_id
+from streamdaq.schema.evb.definitions import EVBSchema
+
+
+@source(name="my_evb_source", data_format="compact")
+def my_evb_source(uri: str, topic: str):
+    raw_table = pw.io.mqtt.read(
+        uri=ensure_unique_mqtt_client_id(uri), topic=topic, format="json", schema=EVBSchema
+    )
+
+    def post_transform(native_table: pw.Table) -> pw.Table:
+        return native_table.with_columns(source="my_evb_source")
+
+    return raw_table, post_transform
+```
+
+The schema is [discovered from the first message](https://datalab-csd-auth.github.io/streamdaq/user-guide/compact-data/#schema-discovery), which calls your function once more. As with the built-in sources, you can [declare it](https://datalab-csd-auth.github.io/streamdaq/user-guide/compact-data/#declaring-the-schema) with `schema` instead, and set the discovery `timeout`.
+
+Using a custom source in a payload
+
+```
+"input": {"type": "readings_from_kafka", "params": {"connector_params": {"bootstrap_servers": "localhost:9092", "topic": "readings"}}}
+```
+
+## Sinks
+
+`@sink` registers a function that writes a result table. It receives the table and the payload's output `params`:
+
+```
+import pathway as pw
+
+from streamdaq.custom import sink
+
+
+@sink(name="jsonlines_with_source")
+def jsonlines_with_source(table: pw.Table, **params) -> None:
+    pw.io.jsonlines.write(table.with_columns(source="streamdaq"), **params)
+```
+
+Per-window results are passed to the sink with `_window` added to `filename`, `topic_name`, `topic` or `table_name`, if one of them is in the params. See [Where results go](https://datalab-csd-auth.github.io/streamdaq/user-guide/inputs-and-outputs/#where-results-go).
+
+## Loading custom code
+
+Custom code has to be loaded **before** tasks use it, and in **every task process**:
+
+- **With the server:** `streamdaq serve --files my_code.py`. `--files` can be a file or a folder; for a folder, every `.py` file in it is loaded (not subfolders), except files whose names start with `_`.
+- **In Python:** import your module before creating tasks, and give the same path to the session, so the task processes load it too: `Session(tasks=[...], files_path="my_code.py")`.
+
+`GET /api/v1/config/options` lists everything registered, so you can check that your code was loaded.
+
+A complete example with all four decorators is in [`examples/custom-code/my_streamdaq.py`](https://github.com/Datalab-Csd-Auth/streamdaq/blob/main/examples/custom-code/my_streamdaq.py).
+
+# Good to Know
+
+Practical notes that don't belong to a single feature.
+
+## Jupyter notebooks
+
+Each task runs in its own process, and `session.start()` returns while the tasks keep running. In a notebook, the cell can therefore finish before any results are printed.
+
+To wait for the tasks to finish, join their processes after starting the session:
+
+```
+import multiprocessing
+
+session = Session(tasks=[task]).start()
+
+# Only needed in Jupyter notebooks: wait for the tasks, so their results appear in the notebook
+for process in multiprocessing.active_children():
+    process.join()
+```
+
+`active_children()` returns every child process started from the notebook, so this also waits for any other child processes running in the same kernel.
+
+Tasks reading a stream that never ends keep running until they are stopped. To stop them, call:
+
+```
+session.gracefully_kill(timeout_seconds=5)
+```
+
+# Hot-swapping and Persistence
+
+Tasks created through the [REST API](https://datalab-csd-auth.github.io/streamdaq/user-guide/rest-api/index.md) are **stored**: they survive server restarts, and can be **changed while running** without starting over.
+
+## Changing a running task
+
+Send the task again to `POST /api/v1/bulk_create`, with the **same name** and the new configuration. Stream DaQ then:
+
+1. starts a new version of the task with the new configuration;
+1. stops the old version, about a second later;
+1. continues from where the old version stopped, using the task's [watermarks](#watermarks).
+
+The response says `"<name> was hot-swapped"`. Each change increases the task's **version**, which appears in every result row:
+
+```
+{"_streamdaq_metadata": {"task_name": "readings", "task_version": 2}, ...}
+```
+
+Note
+
+For about a second, both versions run at the same time and can both write results. Use `task_version` to tell their rows apart.
+
+## Restarts
+
+When `streamdaq serve` starts, it **resumes every task that was running** when the server stopped, from its watermarks. Tasks that had finished are kept in the store but not restarted. Use `--clear` to start from an empty store.
+
+A task that can't be rebuilt, for example because its custom code wasn't loaded with `--files`, is skipped with a warning, and the other tasks still start.
+
+## Watermarks
+
+A task's watermarks record how far it got:
+
+- **Instant watermark:** the latest event time processed by the instant checks. When the task resumes, rows **from** that time onwards are processed.
+- **Window watermark:** the end of the latest window reported. When the task resumes, windows start **from** that point.
+
+## What is stored where
+
+Everything is stored under the server's `--root` folder:
+
+| Path                                 | Contents                          |
+| ------------------------------------ | --------------------------------- |
+| `.streamdaq_db/`                     | Task configurations and versions. |
+| `.internals/watermarks/<task name>/` | Each task's watermarks.           |
+
+- **Deleting a task** (`DELETE /api/v1/tasks/{name}`) removes its configuration and watermarks.
+- **`--clear`** removes both folders.
+
+# Inputs and Outputs
+
+## In Python
+
+In Python, a task's input and output are plain functions, so you can use any of [Pathway's connectors](https://pathway.com/developers/user-guide/connect/pathway-connectors) directly:
+
+```
+import pathway as pw
+
+
+class Reading(pw.Schema):
+    timestamp: int
+    unit_id: str
+    temperature: float
+
+
+def read_stream() -> pw.Table:
+    return pw.io.kafka.read(
+        rdkafka_settings={"bootstrap.servers": "localhost:9092", "group.id": "streamdaq"},
+        topic="readings",
+        format="json",
+        schema=Reading,
+    )
+
+
+task = Task(
+    name="readings",
+    input=read_stream,
+    output=pw.io.kafka.write,
+    output_kwargs={"rdkafka_settings": {"bootstrap.servers": "localhost:9092"}, "topic_name": "quality"},
+    windowby_column="timestamp",
+)
+```
+
+- **Input:** any function returning a `pw.Table`. It's called as `input(**input_kwargs)`.
+- **Output:** any function taking a `pw.Table`, called as `output(table, **output_kwargs)`. Window results go to a destination with `_window` added, see [Where results go](#where-results-go).
+
+## In the REST API
+
+Tasks sent to the [REST API](https://datalab-csd-auth.github.io/streamdaq/user-guide/rest-api/index.md) pick a source and a sink by name, with their settings in `params`:
+
+```
+"input": {
+  "type": "jsonlines",
+  "params": {"path": "readings.jsonl", "schema": {"timestamp": "int", "unit_id": "str", "temperature": "float"}}
+},
+"output": {"type": "jsonlines", "params": {"filename": "quality.jsonl"}}
+```
+
+`GET /api/v1/config/options` lists every source and sink available, including [custom ones](https://datalab-csd-auth.github.io/streamdaq/user-guide/custom-code/index.md).
+
+### Sources
+
+| `type`             | Reads                                                      | Compact data |
+| ------------------ | ---------------------------------------------------------- | ------------ |
+| `jsonlines`        | JSON Lines files, with Pathway's `pw.io.jsonlines.read`    | no           |
+| `mqtt`             | An MQTT topic, with `pw.io.mqtt.read`                      | yes          |
+| `kafka`            | A Kafka topic, with `pw.io.kafka.read`                     | yes          |
+| `python_connector` | A Pathway Python connector class from an importable module | yes          |
+| `parquet`          | A Parquet file, read **once** (not streamed)               | no           |
+
+Settings shared by all sources:
+
+| Setting            | Meaning                                                                                                                                                                                          |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `data_type`        | `"native"` (default): one value per column. `"compact"`: [compact messages](https://datalab-csd-auth.github.io/streamdaq/user-guide/compact-data/index.md), several measurements per message.    |
+| `schema`           | The columns and their types, e.g. `{"timestamp": "int", "unit_id": "str"}`. Types: `"int"`, `"float"`, `"str"`, `"bool"`, `"bytes"`. Required for native JSON data.                              |
+| `timeout`          | Compact data only: how many seconds [schema discovery](https://datalab-csd-auth.github.io/streamdaq/user-guide/compact-data/#schema-discovery) waits for the first valid message (default `20`). |
+| `mode`             | `jsonlines` only: `"streaming"` (default, keeps watching for new data) or `"static"` (reads once).                                                                                               |
+| `connector_params` | Settings passed to the Pathway reader as they are. If left out, every other setting (apart from those above) is passed instead.                                                                  |
+
+Source-specific settings:
+
+- **`mqtt`:** `uri` (e.g. `"mqtt://127.0.0.1:1883"`) and `topic`. A unique `client_id` is added to the URI automatically, so several tasks can read the same broker.
+- **`kafka`:** `rdkafka_settings` and `topic`, as in Pathway.
+- **`python_connector`:** `module` and `class_name` of a `pw.io.python.ConnectorSubject`; other settings are passed to the class.
+- **`parquet`:** `path`.
+
+### Sinks
+
+| `type`      | Writes with             | Typical settings                                             |
+| ----------- | ----------------------- | ------------------------------------------------------------ |
+| `jsonlines` | `pw.io.jsonlines.write` | `filename`                                                   |
+| `kafka`     | `pw.io.kafka.write`     | `rdkafka_settings`, `topic_name`, `format`                   |
+| `mqtt`      | `pw.io.mqtt.write`      | `uri`, `topic` (a unique `client_id` is added automatically) |
+| `postgres`  | `pw.io.postgres.write`  | `postgres_settings`, `table_name`                            |
+
+A sink's `params` are passed to the Pathway writer as they are, so see Pathway's documentation for every option.
+
+Columns named `time` or `diff`
+
+Pathway's writers add their own `time` and `diff` fields to every row. If your input has a column with one of these names, which every EVB stream does, the per-row results clash with them: Kafka and MQTT refuse to write, and JSON Lines keeps only Pathway's value. Per-window results aren't affected.
+
+## Where results go
+
+A task writes up to two result streams to its output: **per-row** results from instant checks, and **per-window** results from window checks. Per-row results go to the destination given in the output settings. Per-window results go to the same destination with `_window` added to the first of these settings found:
+
+| Setting                 | Per-row results | Per-window results     |
+| ----------------------- | --------------- | ---------------------- |
+| `filename`              | `quality.jsonl` | `quality_window.jsonl` |
+| `topic_name` (Kafka)    | `quality`       | `quality_window`       |
+| `topic` (MQTT)          | `quality`       | `quality_window`       |
+| `table_name` (Postgres) | `quality`       | `quality_window`       |
+
+If none of them is present, both result streams go to the same destination. This applies to [custom sinks](https://datalab-csd-auth.github.io/streamdaq/user-guide/custom-code/#sinks) too.
+
+## What the output rows look like
+
+Every row written by a sink contains the result columns, plus two fields added by Pathway:
+
+| Field  | Meaning                                                                                       |
+| ------ | --------------------------------------------------------------------------------------------- |
+| `diff` | `1` for a new row, `-1` when an earlier row is withdrawn (e.g. replaced by an update).        |
+| `time` | Pathway's processing time for the row: when it was produced, **not** when the event happened. |
+
+Window results are reported once per window, so they're always `diff: 1`.
+
+# Instant Checks
+
+Instant checks are applied to **every row** as it arrives. Each check adds one `True`/`False` column, named after the check, to the per-row results, next to all the input columns.
+
+```
+from streamdaq.checks import InRange, InSet, Regex
+
+task.add_instant_checks(
+    InRange(name="valid_temperature", column="temperature", low=-30, high=50),
+    InSet(name="known_unit", column="unit_id", allowed_values={"012332", "012385"}),
+    Regex(name="valid_plant_code", column="plant", regex=r"P\d{3}"),
+)
+```
+
+One per-row result
+
+```
+{"timestamp": 1645334535000, "temperature": 21.5, "unit_id": "012332", "plant": "P001",
+ "valid_temperature": true, "known_unit": true, "valid_plant_code": true, ...}
+```
+
+## Available checks
+
+All checks are imported from `streamdaq.checks`.
+
+| Check             | Parameters                                                                    | `True` when                                                                                            |
+| ----------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `InRange`         | `name`, `column`, `low`, `high`, `inclusive_low=True`, `inclusive_high=False` | `low <= value < high` (bounds inclusive or exclusive as set)                                           |
+| `InSet`           | `name`, `column`, `allowed_values`                                            | the value is in `allowed_values`                                                                       |
+| `Regex`           | `name`, `column`, `regex`                                                     | the value matches `regex`, starting at its beginning                                                   |
+| `Length`          | `name`, `column`, `must_be`                                                   | the value's length (as text) satisfies `must_be`                                                       |
+| `Value`           | `name`, `column`, `must_be`, `transformation=None`                            | the value, optionally transformed first, satisfies `must_be`                                           |
+| `InRowComparison` | `name`, `columns` (two column names), `operator`                              | `operator(first, second)` holds, with `operator` one of `"lt"`, `"le"`, `"eq"`, `"ne"`, `"gt"`, `"ge"` |
+
+For how to write `must_be`, see [Assessments](https://datalab-csd-auth.github.io/streamdaq/user-guide/assessments/index.md).
+
+### Examples
+
+```
+from streamdaq.checks import InRowComparison, Length, Value
+
+# Product codes must be between 4 and 8 characters long
+Length(name="valid_code_length", column="product_code", must_be="[4, 8]")
+
+# Humidity in percent, given as a fraction in the data
+Value(name="valid_humidity", column="humidity", must_be="[0, 100]", transformation=lambda h: h * 100)
+
+# A reading's start must come before its end
+InRowComparison(name="start_before_end", columns=["start", "end"], operator="lt")
+```
+
+`Regex` matches from the start
+
+`Regex` checks whether the pattern matches **at the beginning** of the value, like Python's `re.match`. To require the whole value to match, end the pattern with `$`, e.g. `r"P\d{3}$"`.
+
+Check names and column names
+
+Check results are added next to the input columns. A check with the same name as an input column replaces that column in the results, so give checks names that differ from your columns.
+
+# Logging
+
+Stream DaQ logs through Python's standard `logging` module, under the `streamdaq` logger. When you import Stream DaQ, it sets up logging with these defaults:
+
+- Stream DaQ's own messages at `INFO` level and above, printed to the terminal;
+- Pathway's messages at `WARNING` level and above;
+- Stream DaQ's messages are kept separate from your application's own logging.
+
+## Changing the setup
+
+Call `configure_logging` to change it:
+
+```
+import logging
+
+from streamdaq.logging import configure_logging
+
+configure_logging(level=logging.WARNING, pathway_level=None)
+```
+
+| Setting          | Default                                                   | Meaning                                                     |
+| ---------------- | --------------------------------------------------------- | ----------------------------------------------------------- |
+| `level`          | `logging.INFO`                                            | Minimum level for Stream DaQ's messages.                    |
+| `pathway_level`  | `logging.WARNING`                                         | Minimum level for Pathway's messages. `None` silences them. |
+| `enable_console` | `True`                                                    | Print Stream DaQ's messages to the terminal.                |
+| `log_format`     | `"[%(asctime)s] [%(levelname)s] [%(name)s]: %(message)s"` | Format of each line.                                        |
+| `date_format`    | `"%Y-%m-%dT%H:%M:%S"`                                     | Format of the time in each line.                            |
+
+## Sending logs elsewhere
+
+Add handlers to the `streamdaq` logger, e.g. to write to a file instead of the terminal:
+
+```
+import logging
+
+from streamdaq.logging import JsonFormatter, configure_logging
+
+configure_logging(enable_console=False)
+
+handler = logging.FileHandler("streamdaq.log")
+handler.setFormatter(JsonFormatter())  # one JSON object per line
+logging.getLogger("streamdaq").addHandler(handler)
+```
+
+For other destinations, implement a `LogHook` (with `emit`, `flush` and `close`) and attach it with `LogHookHandler(hook)`.
+
+# Measures
+
+A measure is what a [window check](https://datalab-csd-auth.github.io/streamdaq/user-guide/window-checks/index.md) computes over each window. All measures are imported from `streamdaq.measures`, and the first argument is always the column to measure:
+
+```
+from streamdaq.measures import Count, InRangeFraction, Percentiles
+
+Count("temperature")
+InRangeFraction("temperature", low=-30, high=50, precision=2)
+Percentiles("temperature", percentiles=[5, 50, 95])
+```
+
+Rounding with `precision`
+
+Measures marked in the **Prec.** column accept `precision=<digits>` to round their result, e.g. `Mean("temperature", precision=2)`.
+
+Column types
+
+Measures are grouped by the kind of column they apply to. Using a measure on a column of another kind, such as a numeric measure on a text column, is not allowed and is rejected.
+
+## Any column
+
+| Measure                       | Parameters                                      | Prec. | Returns                                                                                    |
+| ----------------------------- | ----------------------------------------------- | ----- | ------------------------------------------------------------------------------------------ |
+| `Count`                       |                                                 |       | Number of rows.                                                                            |
+| `Min`, `Max`                  |                                                 |       | Smallest / largest value.                                                                  |
+| `Tuple`                       |                                                 |       | All values, as a tuple.                                                                    |
+| `SortedTupleValue`            |                                                 |       | All values, sorted.                                                                        |
+| `SortedTupleTime`             | `time_column`                                   |       | All values, ordered by `time_column`.                                                      |
+| `Ndarray`                     |                                                 |       | All values, as a NumPy array.                                                              |
+| `WindowDuration`              |                                                 |       | `window_end - window_start`.                                                               |
+| `Availability`                | `min_samples=1`                                 |       | `True` if the window has at least `min_samples` rows.                                      |
+| `Constancy`                   |                                                 |       | How often the most common value occurs.                                                    |
+| `MostFrequent`                |                                                 |       | The most common value(s), as a tuple (all ties included).                                  |
+| `MostFrequentApprox`          |                                                 |       | Approximate most common value(s), as a tuple of text values.                               |
+| `DistinctCount`               |                                                 |       | Number of different values.                                                                |
+| `DistinctFraction`            |                                                 |       | Different values ÷ rows.                                                                   |
+| `DistinctCountApprox`         |                                                 |       | Approximate number of different values (HyperLogLog).                                      |
+| `DistinctFractionApprox`      |                                                 |       | Approximate different values ÷ rows.                                                       |
+| `UniqueCount`                 |                                                 |       | Number of values that occur exactly once.                                                  |
+| `UniqueFraction`              |                                                 |       | Values occurring once ÷ rows.                                                              |
+| `UniqueOverDistinct`          |                                                 |       | Values occurring once ÷ different values.                                                  |
+| `MissingCount`                | `disguised=[]`                                  |       | Number of missing values: `None`, `""`, and any value in `disguised` (e.g. `["N/A", -1]`). |
+| `MissingFraction`             | `disguised=[]`                                  |       | Missing values ÷ rows.                                                                     |
+| `DistinctPlaceholderCount`    | `placeholders`                                  |       | How many of the given placeholder values appear.                                           |
+| `DistinctPlaceholderFraction` | `placeholders`                                  |       | That number ÷ rows.                                                                        |
+| `InSetCount`                  | `allowed_values`, `only_most_frequent=False`    |       | Number of values in `allowed_values`.                                                      |
+| `InSetFraction`               | `allowed_values`, `only_most_frequent=False`    |       | Values in `allowed_values` ÷ rows.                                                         |
+| `Monotonic`                   | `time_column`, `direction="asc"`, `strict=True` |       | `True` if the values, ordered by `time_column`, only go up (`"asc"`) or down (`"desc"`).   |
+| `Correlation`                 | `other_column`, `method="pearson"`              |       | Correlation with `other_column`: `"pearson"`, `"spearman"`, `"kendall"` or `"cramer"`.     |
+
+## Numeric columns
+
+| Measure                                                                                                        | Parameters                                                                              | Prec. | Returns                                                                                                               |
+| -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ----- | --------------------------------------------------------------------------------------------------------------------- |
+| `Mean`                                                                                                         |                                                                                         |       | Average.                                                                                                              |
+| `Median`                                                                                                       |                                                                                         |       | Median.                                                                                                               |
+| `Sum`                                                                                                          |                                                                                         |       | Sum.                                                                                                                  |
+| `Variance`                                                                                                     |                                                                                         |       | Population variance.                                                                                                  |
+| `StandardDeviation`                                                                                            |                                                                                         |       | Population standard deviation.                                                                                        |
+| `Percentiles`                                                                                                  | `percentiles=[25, 50, 75]`                                                              |       | `{percentile: value}`. For `[18.0, 21.5, 24.0]` the JSON output is `{"25": 19.75, "50": 21.5, "75": 22.75}`.          |
+| `AboveMeanCount`                                                                                               |                                                                                         |       | Number of values above the mean.                                                                                      |
+| `AboveMeanFraction`                                                                                            |                                                                                         |       | Values above the mean ÷ rows.                                                                                         |
+| `InRangeCount`                                                                                                 | `low`, `high`, `inclusive_low=True`, `inclusive_high=False`, `only_most_frequent=False` |       | Number of values in the range.                                                                                        |
+| `InRangeFraction`                                                                                              | same as `InRangeCount`                                                                  |       | Values in the range ÷ rows.                                                                                           |
+| `FrozenNumbers`                                                                                                | `epsilon=0.0`, `min_samples=1`                                                          |       | `True` if the window has at least `min_samples` values and they vary by at most `epsilon`: the signal looks "frozen". |
+| `BestLineFitSlope`                                                                                             | `time_column`                                                                           |       | Slope of the best-fit line of the values over `time_column`: the trend.                                               |
+| `DeltasTuple`                                                                                                  | `time_column`                                                                           |       | Differences between consecutive values, ordered by `time_column`.                                                     |
+| `MinDelta`, `MaxDelta`, `MeanDelta`, `MedianDelta`                                                             | `time_column`                                                                           |       | Smallest / largest / mean / median of those differences.                                                              |
+| `FirstDigitFreqs`                                                                                              |                                                                                         |       | `{digit: (count, share)}` of first digits, e.g. to compare with Benford's law.                                        |
+| `MinIntegerPartLength`, `MaxIntegerPartLength`, `MeanIntegerPartLength`, `MedianIntegerPartLength`             |                                                                                         |       | Number of digits before the decimal point.                                                                            |
+| `MinFractionalPartLength`, `MaxFractionalPartLength`, `MeanFractionalPartLength`, `MedianFractionalPartLength` |                                                                                         |       | Number of digits after the decimal point.                                                                             |
+
+## Text columns
+
+| Measure                      | Parameters | Prec. | Returns                                             |
+| ---------------------------- | ---------- | ----- | --------------------------------------------------- |
+| `MinLength`, `MaxLength`     |            |       | Shortest / longest value length.                    |
+| `MeanLength`, `MedianLength` |            |       | Mean / median value length.                         |
+| `RegexCount`                 | `regex`    |       | Number of values matching `regex` from their start. |
+| `RegexFraction`              | `regex`    |       | Matching values ÷ rows.                             |
+
+## Counting only the most frequent values
+
+`InSetCount`, `InSetFraction`, `InRangeCount` and `InRangeFraction` take `only_most_frequent=True` to look only at the window's **most frequent value(s)**. The count then includes every occurrence of a most frequent value that conforms, and the fractions divide it by all rows in the window.
+
+| Window            | Measure                                                           | Result                       |
+| ----------------- | ----------------------------------------------------------------- | ---------------------------- |
+| `[1, 1, 1, 2]`    | `InSetCount(..., allowed_values={1}, only_most_frequent=True)`    | `3`                          |
+| `[1, 1, 1, 2]`    | `InSetFraction(..., allowed_values={1}, only_most_frequent=True)` | `0.75`                       |
+| `[1, 1, 2, 2, 3]` | `InSetCount(..., allowed_values={1, 2}, only_most_frequent=True)` | `4` (tied values both count) |
+
+## Your own measures
+
+If no built-in measure fits, write your own with `@measure`. See [Custom Code](https://datalab-csd-auth.github.io/streamdaq/user-guide/custom-code/#measures).
+
+# REST API and CLI
+
+Stream DaQ can run as a service: you start a server, then create, inspect and remove monitoring tasks over HTTP, without writing Python.
+
+## Starting the server
+
+```
+streamdaq serve
+```
+
+```
+🪡  Initialized a streamdaq API session with name 'streamdaq_api_session'.
+🌱 The streamdaq root directory is set to '/home/me/project/' (reusing existing root)
+🦆 Attempting to start streamdaq API on http://127.0.0.1:8080.
+ℹ️  Visit http://127.0.0.1:8080/docs for API Swagger UI.
+```
+
+Open **`http://127.0.0.1:8080/docs`** for interactive API documentation, where you can also try every request.
+
+| Option            | Default                 | Meaning                                                                                                                  |
+| ----------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `-H`, `--host`    | `127.0.0.1`             | Address to listen on.                                                                                                    |
+| `-P`, `--port`    | `8080`                  | Port to listen on.                                                                                                       |
+| `-R`, `--root`    | `./`                    | Folder for the server's stored state. Relative paths are resolved from the current folder.                               |
+| `-C`, `--clear`   | off                     | Start from scratch: delete the stored tasks and watermarks in `--root`.                                                  |
+| `-F`, `--files`   | none                    | A file or folder of [custom code](https://datalab-csd-auth.github.io/streamdaq/user-guide/custom-code/index.md) to load. |
+| `-S`, `--session` | `streamdaq_api_session` | A name for the session, shown at startup.                                                                                |
+
+On startup, the server **resumes the tasks that were running** when it last stopped (unless `--clear` is given). Press `Ctrl`+`C` to stop it; running tasks are stopped too.
+
+Use an absolute `--root` for services
+
+Tasks are stored in `--root`. If you start the server from a different folder with a relative `--root`, it uses a different, empty store, and your earlier tasks seem to be gone. For services and containers, use an absolute path.
+
+Check whether a server is running with:
+
+```
+streamdaq status            # same --host / --port options
+```
+
+## Endpoints
+
+All endpoints start with `/api/v1`.
+
+| Method   | Path              | What it does                                                                                                   |
+| -------- | ----------------- | -------------------------------------------------------------------------------------------------------------- |
+| `POST`   | `/bulk_create`    | Create tasks, or update running ones.                                                                          |
+| `GET`    | `/tasks`          | All stored tasks, by name.                                                                                     |
+| `GET`    | `/tasks/{name}`   | One task's configuration.                                                                                      |
+| `DELETE` | `/tasks/{name}`   | Stop and remove a task.                                                                                        |
+| `GET`    | `/session`        | Server status: number of tasks and Stream DaQ version.                                                         |
+| `GET`    | `/heartbeat`      | `{"status": "OK", "service": "streamdaq"}` if the server is up.                                                |
+| `GET`    | `/config/options` | Everything you can use in a task: sources, sinks, windows, instant checks and measures, including custom ones. |
+
+### Creating and updating tasks
+
+`POST /api/v1/bulk_create` takes a **list** of tasks. For each one:
+
+- if **no task has that name** yet, it's created and started;
+- if a task **with that name exists**, it's replaced by the new configuration while running. See [Hot-swapping](https://datalab-csd-auth.github.io/streamdaq/user-guide/hot-swapping/index.md).
+
+```
+curl -X POST http://127.0.0.1:8080/api/v1/bulk_create \
+  -H "Content-Type: application/json" \
+  -d @tasks.json
+```
+
+Response
+
+```
+{"message": "Successfully processed 1 task requests", "task_ids": ["readings"], "details": ["readings was created and started"]}
+```
+
+### Removing a task
+
+`DELETE /api/v1/tasks/{name}` stops the task and removes its configuration and [watermarks](https://datalab-csd-auth.github.io/streamdaq/user-guide/hot-swapping/#watermarks). Its output files or topics are not touched.
+
+### Task status
+
+`GET /tasks` and `GET /tasks/{name}` include a `status`:
+
+- **`running`:** the task's process is running.
+- **`finished`:** the process has stopped, whether it completed normally or crashed.
+
+## Task configuration
+
+tasks.json
+
+```
+[{
+  "name": "readings",
+  "input": {
+    "type": "jsonlines",
+    "params": {"path": "readings.jsonl", "schema": {"timestamp": "int", "unit_id": "str", "temperature": "float"}}
+  },
+  "output": {"type": "jsonlines", "params": {"filename": "quality.jsonl"}},
+  "wait_for_late": 5,
+  "instant_checks": [
+    {"name": "valid_temperature", "check_class": "InRange", "params": {"column": "temperature", "low": -30, "high": 50}}
+  ],
+  "window_checks_config": {
+    "windowby_column": "timestamp",
+    "groupby_column": "unit_id",
+    "window": {"type": "tumbling", "params": {"duration": 60}},
+    "checks": [
+      {"name": "enough_readings", "measure": {"type": "Count", "params": {"column": "temperature"}}, "must_be": ">= 5"},
+      {"name": "mean_temperature", "measure": {"type": "Mean", "params": {"column": "temperature", "precision": 2}}}
+    ]
+  }
+}]
+```
+
+### Task
+
+| Field                        | Required         | Meaning                                                                                                                                          |
+| ---------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `name`                       | yes              | Unique name of the task.                                                                                                                         |
+| `input`                      | yes              | `{"type": ..., "params": {...}}`. See [Inputs and Outputs](https://datalab-csd-auth.github.io/streamdaq/user-guide/inputs-and-outputs/#sources). |
+| `output`                     | yes              | `{"type": ..., "params": {...}}`. See [Inputs and Outputs](https://datalab-csd-auth.github.io/streamdaq/user-guide/inputs-and-outputs/#sinks).   |
+| `instant_checks`             | one of these two | List of [instant checks](https://datalab-csd-auth.github.io/streamdaq/user-guide/instant-checks/index.md).                                       |
+| `window_checks_config`       | one of these two | [Window checks](https://datalab-csd-auth.github.io/streamdaq/user-guide/window-checks/index.md) and their window.                                |
+| `wait_for_late`              | no               | How long to wait for [late data](https://datalab-csd-auth.github.io/streamdaq/user-guide/window-checks/#late-data), in time-column units.        |
+| `include_streamdaq_metadata` | no               | Add `_streamdaq_metadata` to results (default `true`).                                                                                           |
+| `append_only_input`          | no               | The input only adds rows (default `true`). Set to `false` if it updates or deletes rows.                                                         |
+
+### Instant check
+
+| Field         | Meaning                                                                                         |
+| ------------- | ----------------------------------------------------------------------------------------------- |
+| `name`        | Name of the result column.                                                                      |
+| `check_class` | `InRange`, `InSet`, `Regex`, `Length`, `Value` or `InRowComparison`.                            |
+| `params`      | The check's parameters except `name`, e.g. `{"column": "temperature", "low": -30, "high": 50}`. |
+
+### Window checks
+
+| Field                   | Required | Meaning                                                                                                                                     |
+| ----------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `windowby_column`       | yes      | The column holding when each event happened.                                                                                                |
+| `window`                | yes      | `{"type": "tumbling" \| "sliding" \| "session", "params": {...}}`, e.g. `{"duration": 60}` or `{"hop": 10, "duration": 60}`.                |
+| `checks`                | yes      | List of `{"name", "measure": {"type", "params"}, "must_be"}`. `must_be` is optional.                                                        |
+| `groupby_column`        | no       | Separate windows per value of this column. See [Grouping](https://datalab-csd-auth.github.io/streamdaq/user-guide/window-checks/#grouping). |
+| `include_window_bounds` | no       | Add `window_start`/`window_end` (default `true`).                                                                                           |
+
+Measure `params` are the measure's parameters, e.g. `{"column": "temperature"}`; see [Measures](https://datalab-csd-auth.github.io/streamdaq/user-guide/measures/index.md).
+
+### Validation
+
+Requests are checked before any task starts. Common errors:
+
+- an unknown `type`, `check_class` or measure, or invalid parameters for it;
+- a `must_be` that is neither a [comparison or range](https://datalab-csd-auth.github.io/streamdaq/user-guide/assessments/index.md) nor a registered assessment;
+- `"Input configuration is required."` / `"Output configuration is required."`;
+- `"At least one instant check or window check is required."`.
+
+# Tasks and Sessions
+
+A **task** describes one monitoring job: where the data comes from, which checks to apply, and where the results go. A **session** runs tasks.
+
+## A minimal task
+
+A task with one per-row check and one per-window check
+
+```
+import pathway as pw
+
+from streamdaq.checks import InRange, WindowDataQualityCheck
+from streamdaq.measures import Count
+from streamdaq.sessions import Session
+from streamdaq.tasks import Task
+
+
+class Reading(pw.Schema):
+    timestamp: int
+    temperature: float
+
+
+def read_stream() -> pw.Table:  # (1)!
+    return pw.io.jsonlines.read("readings.jsonl", schema=Reading, mode="streaming")
+
+
+task = Task(
+    name="readings",
+    input=read_stream,
+    output=pw.io.jsonlines.write,  # (2)!
+    output_kwargs={"filename": "quality.jsonl"},
+    windowby_column="timestamp",
+)
+task.add_instant_checks(
+    InRange(name="valid_temperature", column="temperature", low=-30, high=50),
+)
+task.add_window_checks(
+    WindowDataQualityCheck("enough_readings", Count("temperature"), ">= 5"),
+    window=pw.temporal.tumbling(duration=60),
+)
+
+if __name__ == "__main__":
+    Session(tasks=[task]).start()
+```
+
+1. Any function that returns a Pathway table can be the input. See [Inputs and Outputs](https://datalab-csd-auth.github.io/streamdaq/user-guide/inputs-and-outputs/index.md).
+1. Any function that takes a `pw.Table` can be the output. The per-window results go to `quality_window.jsonl`, see [Where results go](https://datalab-csd-auth.github.io/streamdaq/user-guide/inputs-and-outputs/#where-results-go).
+
+## Task settings
+
+| Setting                          | Default  | What it does                                                                                                                                                               |
+| -------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`                           | `None`   | The task's name. **Required** when the task is added to a session.                                                                                                         |
+| `input`                          | required | A function returning a `pw.Table`, called as `input(**input_kwargs)`.                                                                                                      |
+| `output`                         | required | A function taking a `pw.Table`, called as `output(table, **output_kwargs)`.                                                                                                |
+| `input_kwargs` / `output_kwargs` | `{}`     | Keyword arguments passed to `input` / `output`.                                                                                                                            |
+| `windowby_column`                | `None`   | The column holding **when each event happened**. Needed for window checks.                                                                                                 |
+| `groupby_column`                 | `None`   | Gives each value of this column its own windows. See [Window Checks](https://datalab-csd-auth.github.io/streamdaq/user-guide/window-checks/#grouping).                     |
+| `wait_for_late`                  | `None`   | How long to keep a window open for late events. See [Window Checks](https://datalab-csd-auth.github.io/streamdaq/user-guide/window-checks/#late-data).                     |
+| `include_window_bounds`          | `True`   | Adds `window_start` and `window_end` to every window result.                                                                                                               |
+| `include_streamdaq_metadata`     | `True`   | Adds a `_streamdaq_metadata` column, e.g. `{"task_name": "readings", "task_version": 1}`.                                                                                  |
+| `append_only_input`              | `True`   | Declares that the input only adds rows, which keeps memory flat. Set to `False` if the input updates or deletes rows; otherwise the task stops with an error when it does. |
+
+Checks are added with:
+
+- **`task.add_instant_checks(*checks)`**: checks applied to every row. See [Instant Checks](https://datalab-csd-auth.github.io/streamdaq/user-guide/instant-checks/index.md).
+- **`task.add_window_checks(*checks, window=...)`**: checks applied to each window of rows. The `window` applies to all window checks of the task. See [Window Checks](https://datalab-csd-auth.github.io/streamdaq/user-guide/window-checks/index.md).
+
+Both return the task, so the calls can be chained.
+
+## Results
+
+A task produces up to two result streams, both written to the task's `output`:
+
+| Results                        | Contents                                                                      |
+| ------------------------------ | ----------------------------------------------------------------------------- |
+| **Per-row** (instant checks)   | every input column, plus one `True`/`False` column per instant check          |
+| **Per-window** (window checks) | `window_start`, `window_end`, the group (if any), one column per window check |
+
+The per-window results go to a separate destination; see [Where results go](https://datalab-csd-auth.github.io/streamdaq/user-guide/inputs-and-outputs/#where-results-go).
+
+## Sessions
+
+A session runs tasks. Each task runs in **its own process**, so tasks don't slow each other down.
+
+```
+session = Session(tasks=[task_a, task_b])
+session.start()
+```
+
+| Setting      | Default | What it does                                                                                                                                   |
+| ------------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tasks`      | `[]`    | The tasks to run. More can be added with `session.add_tasks(...)`.                                                                             |
+| `root_path`  | `"./"`  | Folder where the session keeps its state (`.streamdaq_db/`, `.internals/`).                                                                    |
+| `clear`      | `False` | Delete the stored state in `root_path` when the session starts.                                                                                |
+| `files_path` | `None`  | A file or folder of [custom code](https://datalab-csd-auth.github.io/streamdaq/user-guide/custom-code/index.md) to load in every task process. |
+
+Every task needs a unique name
+
+Tasks are identified by their names, so `Session` and `add_tasks` reject a task without a name, or with a name already in the session.
+
+### Starting and stopping
+
+- **`session.start()`** starts every task that isn't running yet, and returns immediately.
+- **`session.gracefully_kill(timeout_seconds)`** stops every task: it asks each process to stop, and kills it if it hasn't stopped after `timeout_seconds`.
+
+Running tasks from a Jupyter notebook needs one extra step; see [Good to Know](https://datalab-csd-auth.github.io/streamdaq/user-guide/good-to-know/#jupyter-notebooks).
+
+## Running tasks as a service
+
+Instead of writing Python, you can run Stream DaQ as a server and send tasks to it as JSON:
+
+```
+streamdaq serve
+```
+
+See [REST API and CLI](https://datalab-csd-auth.github.io/streamdaq/user-guide/rest-api/index.md). Tasks created this way are stored, can be changed while running, and are resumed after a restart; see [Hot-swapping and Persistence](https://datalab-csd-auth.github.io/streamdaq/user-guide/hot-swapping/index.md).
+
+# Window Checks
+
+Window checks look at **groups of rows over time**. Stream DaQ cuts the stream into windows by event time, computes a **measure** over each window (a count, a mean, the number of distinct values...), and optionally **assesses** whether the result is good.
+
+```
+import pathway as pw
+
+from streamdaq.checks import WindowDataQualityCheck
+from streamdaq.measures import Count, DistinctCount, Mean
+
+task = Task(name="readings", input=read_stream, output=..., windowby_column="timestamp")
+task.add_window_checks(
+    WindowDataQualityCheck("enough_readings", Count("temperature"), ">= 5"),
+    WindowDataQualityCheck("mean_temperature", Mean("temperature")),
+    WindowDataQualityCheck("few_units", DistinctCount("unit_id"), "<= 10"),
+    window=pw.temporal.tumbling(duration=60),
+)
+```
+
+One per-window result
+
+```
+{"window_start": 0, "window_end": 60, "enough_readings": true, "mean_temperature": 21.4, "few_units": true,
+ "_streamdaq_metadata": {"task_name": "readings", "task_version": 1}, ...}
+```
+
+## Anatomy of a window check
+
+```
+WindowDataQualityCheck(name, measure, must_be=None)
+```
+
+| Part      | Meaning                                                                                                                                                        |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`    | The name of the result column.                                                                                                                                 |
+| `measure` | What to compute over each window, e.g. `Count("temperature")`. See [Measures](https://datalab-csd-auth.github.io/streamdaq/user-guide/measures/index.md).      |
+| `must_be` | Optional. What a good value is, e.g. `">= 5"` or `"(5, 15]"`. See [Assessments](https://datalab-csd-auth.github.io/streamdaq/user-guide/assessments/index.md). |
+
+- **Without `must_be`**, the column holds the **measured value** (`"mean_temperature": 21.4`).
+- **With `must_be`**, the column holds **only the result of the assessment** (`"enough_readings": true`). The measured value itself is not output.
+
+Seeing the value and the verdict
+
+To get both, add two checks with the same measure, one with `must_be` and one without:
+
+```
+WindowDataQualityCheck("reading_count", Count("temperature")),
+WindowDataQualityCheck("enough_readings", Count("temperature"), ">= 5"),
+```
+
+## Windows
+
+Windows are given to `add_window_checks` with `window=`. All window checks of a task share the same window. The task's `windowby_column` tells Stream DaQ which column holds **when each event happened**; windows are based on that time, not on when rows arrive.
+
+| Window       | Created with                               | Use it for                                                                                                                                                                       |
+| ------------ | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tumbling** | `pw.temporal.tumbling(duration=60)`        | Fixed, back-to-back windows: `[0, 60)`, `[60, 120)`, ...                                                                                                                         |
+| **Sliding**  | `pw.temporal.sliding(hop=10, duration=60)` | Overlapping windows: a 60-unit window starting every 10 units. Each row belongs to several windows.                                                                              |
+| **Session**  | `pw.temporal.session(max_gap=30)`          | Windows that follow bursts of activity: events less than `max_gap` apart go into the same window, and a gap longer than `max_gap` starts a new one. Windows can have any length. |
+
+Durations are in the **same units as `windowby_column`**: plain numbers for numeric time columns (e.g. milliseconds for EVB data), or `datetime.timedelta` for datetime columns.
+
+When are window results reported?
+
+Each window reports its results **exactly once**, as soon as the event time in the stream passes the end of the window (plus `wait_for_late`, see below).
+
+## Window bounds
+
+By default every window result starts with `window_start` and `window_end`, so you know which period it describes. Turn them off with `include_window_bounds=False` on the task.
+
+## Grouping
+
+By default each window covers **all** rows. With `groupby_column`, every value of that column gets **its own windows**, and every result row says which group it belongs to:
+
+```
+task = Task(..., windowby_column="timestamp", groupby_column="unit_id")
+```
+
+```
+{"window_start": 0, "window_end": 60, "unit_id": "012332", "enough_readings": true, ...}
+{"window_start": 0, "window_end": 60, "unit_id": "012385", "enough_readings": false, ...}
+```
+
+To group by several columns, combine them into one column first; see [Advanced Examples](https://datalab-csd-auth.github.io/streamdaq/user-guide/advanced-examples/#grouping-by-several-columns).
+
+## Late data
+
+Events don't always arrive in order. By default a window is closed as soon as event time reaches its end, and events for it that arrive later are **not counted**.
+
+`wait_for_late` keeps each window open a little longer, in the units of `windowby_column`:
+
+```
+task = Task(..., windowby_column="timestamp", wait_for_late=5)
+```
+
+With `wait_for_late=5`, the window `[0, 60)` is reported once event time reaches 65, and events with timestamps in `[0, 60)` arriving before that are still counted.
+
+| `wait_for_late`  | Results                  | Late events                             |
+| ---------------- | ------------------------ | --------------------------------------- |
+| `None` (default) | as soon as a window ends | dropped once the window has ended       |
+| higher           | later                    | counted, if they arrive within the wait |
+
+See [Real-time Monitoring](https://datalab-csd-auth.github.io/streamdaq/concepts/real-time-monitoring/index.md) for the trade-offs.
+# Concepts
+
+# Concepts
+
+Understanding these concepts helps you design data quality monitoring that works in real streaming systems.
+
+Why concepts matter
+
+Stream processing has constraints that do not exist in batch workflows. These pages focus on the reusable ideas behind stream-first quality monitoring.
+
+- **Stream-first Data Quality**
+
+  ______________________________________________________________________
+
+  Why traditional data quality dimensions need adaptation for unbounded streams.
+
+  [Read more](https://datalab-csd-auth.github.io/streamdaq/concepts/data-quality/index.md)
+
+- **Real-time Monitoring**
+
+  ______________________________________________________________________
+
+  Late arrivals, watermarks, and practical latency/completeness trade-offs.
+
+  [Read more](https://datalab-csd-auth.github.io/streamdaq/concepts/real-time-monitoring/index.md)
+
+- **Compact vs Native Data Formats**
+
+  ______________________________________________________________________
+
+  Trade-offs between representation styles and when each one fits best.
+
+  [Read more](https://datalab-csd-auth.github.io/streamdaq/concepts/compact-vs-native-data/index.md)
+
+# Compact vs Native Data Formats
+
+In streaming systems (especially IoT and edge scenarios), two representation styles are common: **native** and **compact** formats.
+
+## Native format
+
+Native format stores each measurement as its own record.
+
+Native format
+
+```
+{"timestamp": 1640995200, "sensor_id": "env_001", "field": "temperature", "value": 23.5}
+{"timestamp": 1640995200, "sensor_id": "env_001", "field": "humidity", "value": 65.2}
+{"timestamp": 1640995200, "sensor_id": "env_001", "field": "pressure", "value": 1013.25}
+```
+
+**Strengths**
+
+- Direct field-level access
+- Broad compatibility with existing tools
+- Flexible schema evolution
+
+**Costs**
+
+- Repeated metadata in each message
+- Higher bandwidth and storage overhead
+
+## Compact format
+
+Compact format groups related measurements in one record.
+
+Compact format
+
+```
+{
+  "timestamp": 1640995200,
+  "sensor_id": "env_001",
+  "fields": ["temperature", "humidity", "pressure"],
+  "values": [23.5, 65.2, 1013.25]
+}
+```
+
+**Strengths**
+
+- Better transmission efficiency
+- Lower metadata redundancy
+- Better fit for constrained links/devices
+
+**Costs**
+
+- Additional unpacking/transformation effort
+- More rigid producer/consumer schema coupling
+
+## Choosing a format
+
+| Scenario                                            | Better fit  |
+| --------------------------------------------------- | ----------- |
+| Rich tooling, easy debugging, dynamic schemas       | **Native**  |
+| Bandwidth-constrained IoT, high-frequency telemetry | **Compact** |
+
+IoT reality
+
+Compact formats are common in IoT because battery, bandwidth, and connectivity constraints reward smaller payloads.
+
+## Summary
+
+Choose the format that fits your infrastructure and operational constraints. Monitoring design should still preserve clear semantics for time, identity, and field meaning.
+
+# Stream-first Data Quality
+
+Data quality has been a cornerstone of data management for decades, but streaming data introduces constraints that traditional quality frameworks were not designed to handle.
+
+## Traditional Data Quality Dimensions
+
+Core dimensions used across data quality literature include:
+
+- **Accuracy**: Data correctly represents real-world entities and relationships.
+- **Completeness**: Required data is present without missing values.
+- **Consistency**: Data follows rules and constraints across records and fields.
+- **Validity**: Data conforms to expected formats, types, and ranges.
+- **Uniqueness**: Unwanted duplicates are absent.
+- **Timeliness**: Data is available when needed and reflects current state.
+
+## The Implementation Gap
+
+Research on open-source data quality tooling shows that conceptual dimensions and concrete implementations are often loosely coupled: different tools may implement the same dimension differently, and one check may support multiple dimensions.
+
+Research insight
+
+This mismatch creates a many-to-many relationship between theory and implementation, making quality definitions harder to compare across tools and projects. (1)
+
+1. Learn more in our publicly available research work, [Unfolding Data Quality Dimensions In Practice](https://dl.acm.org/doi/10.1145/3786328)
+
+## Streaming Data Adds New Requirements
+
+When data is continuous and unbounded, quality definitions expand beyond static dataset checks.
+
+### Completeness becomes temporal
+
+In streams, completeness is not only about nulls/missing fields, but also about expected arrival rates and sequence continuity.
+
+### Accuracy without a full gold standard
+
+For unbounded streams, a complete reference dataset is rarely practical. Accuracy often relies on statistical expectations, cross-source consistency, and domain constraints.
+
+### Timeliness is continuous
+
+Timeliness becomes an always-on property that must be observed over time, including late arrivals and delivery delays.
+
+## Stream-native quality dimensions
+
+Beyond traditional dimensions, stream settings emphasize:
+
+| Dimension      | Stream interpretation                       |
+| -------------- | ------------------------------------------- |
+| **Velocity**   | Data arrives at expected rates              |
+| **Ordering**   | Events appear in an acceptable sequence     |
+| **Latency**    | Processing or arrival delays stay in bounds |
+| **Continuity** | Unexpected temporal gaps are absent         |
+
+## Practical takeaway
+
+High-quality stream monitoring combines traditional data quality principles with time-aware, rate-aware, and sequence-aware checks.
+
+# Real-time Monitoring
+
+Real-time data quality monitoring introduces challenges that do not appear in batch execution. The key is managing trade-offs explicitly.
+
+## Key challenges
+
+- **Late arrivals**: Events may arrive out of order due to network or processing delays.
+- **Event time vs processing time**: Systems process data at one time while the event occurred at another.
+- **Watermarks**: A strategy is required for deciding when to finalize results despite possible late data.
+- **Backpressure**: Input may exceed current processing throughput.
+
+## Stream DaQ approach
+
+Stream DaQ windows the stream by **event time**: you choose the column that holds when each event happened (`windowby_column`) and the window to group events by.
+
+Event-time windows
+
+```
+task = Task(
+    input=input_source,
+    output=output_sink,
+    windowby_column="event_timestamp",
+)
+task.add_window_checks(
+    WindowDataQualityCheck("count", Count("value"), "(5, 15]"),
+    window=pw.temporal.tumbling(duration=30),
+)
+```
+
+Each window produces its results **exactly once**, as soon as the event time in the stream passes the end of the window. Records that arrive after that, for a window that has already been closed, are not counted in it.
+
+To tolerate late records, keep each window open a little longer with `wait_for_late`, in the units of the time column:
+
+Waiting for late records
+
+```
+task = Task(
+    input=input_source,
+    output=output_sink,
+    windowby_column="event_timestamp",
+    wait_for_late=5,  # report [0, 30) once event time reaches 35
+)
+```
+
+Records for a window that arrive within the wait are still counted; later ones are left out.
+
+## Trade-offs to consider
+
+### Latency vs completeness
+
+- Without `wait_for_late`, window results are emitted as soon as each window closes, so latency stays low, but records that arrive too late for their window are left out, and out-of-order streams can under-count.
+- A larger `wait_for_late` counts more late records, at the cost of reporting every window later.
+
+### Memory vs statistical stability
+
+- Larger windows often improve statistical signal but need more memory.
+- Smaller windows reduce memory but can produce noisier metrics.
+
+## Recommended starting point
+
+1. Use the column that records when each event happened as `windowby_column`, not the arrival time.
+1. Measure your real arrival-delay distribution, and set `wait_for_late` to cover most of it.
+1. Tune window sizes to your data frequency and operational SLAs.
+1. Validate behavior under realistic traffic patterns.

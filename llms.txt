@@ -1,0 +1,36 @@
+# Streamdaq Docs
+
+> Plug-and-play data quality monitoring for unbounded streams.
+
+Stream DaQ is an open-source Python framework for data quality monitoring of unbounded data streams.
+
+
+## Getting Started
+
+- [Home](https://datalab-csd-auth.github.io/streamdaq/index.md): Project overview
+- [Getting Started](https://datalab-csd-auth.github.io/streamdaq/notebooks/starting_example/index.md): First runnable example
+
+## User Guide
+
+- [Overview](https://datalab-csd-auth.github.io/streamdaq/user-guide/index.md)
+- [Advanced Examples](https://datalab-csd-auth.github.io/streamdaq/user-guide/advanced-examples/index.md)
+- [Assessments](https://datalab-csd-auth.github.io/streamdaq/user-guide/assessments/index.md)
+- [Compact Data](https://datalab-csd-auth.github.io/streamdaq/user-guide/compact-data/index.md)
+- [Custom Code](https://datalab-csd-auth.github.io/streamdaq/user-guide/custom-code/index.md)
+- [Good to Know](https://datalab-csd-auth.github.io/streamdaq/user-guide/good-to-know/index.md)
+- [Hot-swapping and Persistence](https://datalab-csd-auth.github.io/streamdaq/user-guide/hot-swapping/index.md)
+- [Inputs and Outputs](https://datalab-csd-auth.github.io/streamdaq/user-guide/inputs-and-outputs/index.md)
+- [Instant Checks](https://datalab-csd-auth.github.io/streamdaq/user-guide/instant-checks/index.md)
+- [Logging](https://datalab-csd-auth.github.io/streamdaq/user-guide/logging/index.md)
+- [Measures](https://datalab-csd-auth.github.io/streamdaq/user-guide/measures/index.md)
+- [REST API and CLI](https://datalab-csd-auth.github.io/streamdaq/user-guide/rest-api/index.md)
+- [Tasks and Sessions](https://datalab-csd-auth.github.io/streamdaq/user-guide/tasks-and-sessions/index.md)
+- [Window Checks](https://datalab-csd-auth.github.io/streamdaq/user-guide/window-checks/index.md)
+
+## Concepts
+
+- [Overview](https://datalab-csd-auth.github.io/streamdaq/concepts/index.md)
+- [Compact vs Native Data Formats](https://datalab-csd-auth.github.io/streamdaq/concepts/compact-vs-native-data/index.md)
+- [Stream-first Data Quality](https://datalab-csd-auth.github.io/streamdaq/concepts/data-quality/index.md)
+- [Real-time Monitoring](https://datalab-csd-auth.github.io/streamdaq/concepts/real-time-monitoring/index.md)
+
