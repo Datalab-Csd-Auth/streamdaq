@@ -6,6 +6,8 @@ mechanism worked as expected, prunning as much as possible double processing."""
 
 from typing import Any
 
+from utils import required_fields
+
 from task_hotswap_integration.test_utils.stream import INT, TIME
 
 TASK_NAME = "task_hotswapping"
@@ -24,7 +26,7 @@ def _input_config() -> dict[str, Any]:
         "params": {
             "path": INPUT_FILENAME,
             "mode": "streaming",
-            "schema": {TIME: "int", INT: "int"},
+            "schema": required_fields({TIME: "int", INT: "int"}),
         },
     }
 

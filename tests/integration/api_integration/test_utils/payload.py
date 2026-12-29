@@ -7,6 +7,8 @@ carrying all specified instant checks and all specified measures as window check
 
 from typing import Any
 
+from utils import required_fields
+
 from api_integration.test_utils.registry import (
     CATEGORICAL,
     FLOAT,
@@ -28,13 +30,15 @@ def input_config_payload() -> dict[str, Any]:
             "module": _MODULE,
             "class_name": _CLASS,
             "data_type": "native",
-            "schema": {
-                TIME: "int",
-                INT: "int",
-                FLOAT: "float",
-                TEXT: "str",
-                CATEGORICAL: "str",
-            },
+            "schema": required_fields(
+                {
+                    TIME: "int",
+                    INT: "int",
+                    FLOAT: "float",
+                    TEXT: "str",
+                    CATEGORICAL: "str",
+                }
+            ),
         },
     }
 

@@ -6,6 +6,7 @@ are counted, rows arriving beyond it are dropped, and counts are kept per group.
 
 from typing import Any
 
+from utils import required_fields
 from window_options_integration.test_utils.stream import INSTANCE, INT, TIME
 
 TASK_NAME = "window_options"
@@ -25,7 +26,7 @@ def _input_config() -> dict[str, Any]:
         "params": {
             "path": INPUT_FILENAME,
             "mode": "streaming",
-            "schema": {TIME: "int", INT: "int", INSTANCE: "str"},
+            "schema": required_fields({TIME: "int", INT: "int", INSTANCE: "str"}),
         },
     }
 

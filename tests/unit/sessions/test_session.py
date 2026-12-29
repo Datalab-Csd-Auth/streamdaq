@@ -1,7 +1,8 @@
 import multiprocessing as mp
+import queue
 import time
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -12,6 +13,8 @@ from streamdaq.api.models import (
     TaskConfig,
     TaskStatus,
 )
+from streamdaq.io.sources import JsonlinesSource
+from streamdaq.schema.base import SchemaContract, SchemaField
 from streamdaq.sessions.base import Session
 from streamdaq.storage.watermark_store import WatermarkStore
 from streamdaq.tasks.base import Task
@@ -340,3 +343,144 @@ class TestSessionAddTasks:
             session.add_tasks(valid, unnamed)
 
         assert session.tasks == {"c": valid}
+
+
+_INT = {"type": "int", "required": True, "nullable": False}
+_EVOLVE = {"evolve": {"after_n": 1, "policies": [{}]}}
+
+
+class TestSessionContracts:
+    """A configured task's contract is stored, and kept until its input config changes."""
+
+    @pytest.fixture
+    def session(self, monkeypatch, tmp_path):
+        monkeypatch.chdir(tmp_path)
+
+        def fake_start(task):
+            # As the real start does: an undeclared schema is inferred, and there's a queue
+            if task.input.contract is None:
+                task.input.contract = SchemaContract.from_params({"inferred": _INT})
+            task._evolutions = queue.Queue()
+
+        monkeypatch.setattr(Task, "_start_pw_process", fake_start)
+        session = Session(clear=True)
+        yield session
+        session.db.close()
+
+    @staticmethod
+    def _config(schema: dict | None = None, path: str = "a.jsonl", high: int = 9) -> TaskConfig:
+        params = {"path": path} if schema is None else {"path": path, "schema": schema}
+        return TaskConfig(
+            name="t",
+            input=InputConfig(type="jsonlines", params=params),
+            output=OutputConfig(type="jsonlines", params={"filename": "out.jsonl"}),
+            instant_checks=[
+                InstantCheckConfig(
+                    name="ok",
+                    check_class="InRange",
+                    params={"column": "a", "low": 0, "high": high},
+                )
+            ],
+            schema_check={"on_violations": {"on_unexpected": _EVOLVE}},
+        )
+
+    @staticmethod
+    def _evolve(session: Session) -> SchemaContract:
+        """Has the running worker report the next contract, and applies it."""
+        task = session.tasks["t"]
+        new = SchemaField(type="int", required=False, nullable=False)
+        evolved = task.input.contract.evolve({"new": new})
+        task._evolutions.put(evolved)
+        session.apply_evolutions()
+        return evolved
+
+    @pytest.mark.parametrize("schema, field", [({"a": _INT}, "a"), (None, "inferred")])
+    def test_the_contract_a_task_starts_with_is_stored(self, session, schema, field):
+        session.register_task(self._config(schema))
+        assert list(session.get_contracts_store()["t"].fields) == [field]
+
+    def test_an_evolution_hot_swaps_the_task_onto_the_new_contract(self, session):
+        old = session.register_task(self._config({"a": _INT}))
+        evolved = self._evolve(session)
+        assert session.tasks["t"] is not old
+        assert session.tasks["t"].input.contract == evolved
+        assert session.get_contracts_store()["t"] == evolved
+        assert session.get_metadata_store()["t"].version == 2
+
+    def test_without_an_evolution_nothing_is_swapped(self, session):
+        task = session.register_task(self._config({"a": _INT}))
+        session.apply_evolutions()
+        assert session.tasks["t"] is task
+
+    def test_a_task_that_cannot_evolve_is_skipped(self, session):
+        task = session.register_task(self._config({"a": _INT}))
+        task._evolutions = None
+        session.apply_evolutions()
+        assert session.tasks["t"] is task
+
+    def test_a_failed_swap_is_logged_and_the_task_keeps_running(self, session, monkeypatch):
+        task = session.register_task(self._config({"a": _INT}))
+        monkeypatch.setattr(session, "hotswap_task", MagicMock(side_effect=ValueError("boom")))
+        with patch("streamdaq.sessions.base.logger") as logger:
+            self._evolve(session)
+        logger.warning.assert_called_once()
+        assert session.tasks["t"] is task
+
+    @pytest.mark.parametrize("schema", [{"a": _INT}, None])
+    def test_a_repost_with_the_same_input_keeps_the_evolved_contract(self, session, schema):
+        session.register_task(self._config(schema))
+        evolved = self._evolve(session)
+        assert session.hotswap_task(self._config(schema, high=5)).input.contract == evolved
+
+    def test_a_repost_with_a_new_schema_replaces_the_evolved_contract(self, session):
+        session.register_task(self._config({"a": _INT}))
+        self._evolve(session)
+        contract = session.hotswap_task(self._config({"b": _INT})).input.contract
+        assert (list(contract.fields), contract.version) == (["b"], 1)
+        assert session.get_contracts_store()["t"] == contract
+
+    def test_a_repost_with_another_path_infers_again(self, session):
+        session.register_task(self._config())
+        self._evolve(session)
+        contract = session.hotswap_task(self._config(path="b.jsonl")).input.contract
+        assert (list(contract.fields), contract.version) == (["inferred"], 1)
+
+    def test_a_repost_without_a_contract_forgets_the_stored_one(self, session, monkeypatch):
+        session.register_task(self._config({"a": _INT}))
+        monkeypatch.setattr(Task, "_start_pw_process", lambda task: None)
+        session.hotswap_task(self._config(path="b.jsonl"))
+        assert "t" not in session.get_contracts_store()
+
+    def test_a_failed_start_keeps_the_stored_contract(self, session, monkeypatch):
+        session.register_task(self._config({"a": _INT}))
+        evolved = self._evolve(session)
+        monkeypatch.setattr(Task, "_start_pw_process", MagicMock(side_effect=ValueError("boom")))
+        with pytest.raises(ValueError, match="boom"):
+            session.hotswap_task(self._config({"b": _INT}))
+        assert session.get_contracts_store()["t"] == evolved
+
+    @pytest.mark.parametrize("schema", [{"a": _INT}, None])
+    def test_a_restored_task_resumes_on_the_evolved_contract(self, session, schema):
+        session.register_task(self._config(schema))
+        evolved = self._evolve(session)
+        session.tasks.clear()  # as a new session on the same store would start
+        session.restore_tasks()
+        assert session.tasks["t"].input.contract == evolved
+
+    def test_a_task_that_cannot_be_restored_is_logged_and_skipped(self, session, monkeypatch):
+        _write_configs(session, _persisted_config("bad", TaskStatus.RUNNING))
+        monkeypatch.setattr(
+            "streamdaq.sessions.base.build_task", MagicMock(side_effect=ValueError("boom"))
+        )
+        with patch("streamdaq.sessions.base.logger") as logger:
+            session.restore_tasks()
+        logger.warning.assert_called_once()
+        assert session.tasks == {}
+
+    def test_a_python_task_ignores_and_leaves_the_stored_contracts(self, session):
+        stored = SchemaContract.from_params({"old": _INT})
+        session.get_contracts_store()["py"] = stored
+        source = JsonlinesSource({"path": "x", "schema": {"a": _INT}})
+        session.add_tasks(Task(input=source, output=print, name="py")).start()
+        assert list(source.contract.fields) == ["a"]
+        assert session.get_contracts_store()["py"] == stored

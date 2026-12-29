@@ -5,7 +5,6 @@ from custom_integration.stream_compact import FiniteCompactEVBStream
 from custom_integration.stream_native import FiniteCustomStream
 
 from streamdaq.custom import assessment, measure, sink, source
-from streamdaq.schema.evb.definitions import EVBSchema
 
 
 @measure(
@@ -45,14 +44,10 @@ def finite_custom_python_source():
     return pw.io.python.read(FiniteCustomStream(), schema=schema)
 
 
-@source(name="FiniteCompactEVBSource", data_format="compact")
+@source(name="FiniteCompactEVBSource", parse=True)
 def finite_compact_evb_source():
-    raw_table = pw.io.python.read(FiniteCompactEVBStream(), schema=EVBSchema)
-
-    def post_transform(native_table: pw.Table) -> pw.Table:
-        return native_table
-
-    return raw_table, post_transform
+    """Returns the raw compact messages in a ``data`` column, for streamdaq to unpack."""
+    return pw.io.python.read(FiniteCompactEVBStream(), schema=pw.schema_from_types(data=str))
 
 
 @sink(name="JsonlinesFileSink")

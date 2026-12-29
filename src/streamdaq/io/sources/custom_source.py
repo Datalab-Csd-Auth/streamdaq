@@ -1,50 +1,63 @@
 from collections.abc import Callable
-from typing import Any, ClassVar
+from typing import Any
 
 import pathway as pw
 
 from streamdaq.io.sources.base import BaseSource
-from streamdaq.io.utils import DataFormat
+from streamdaq.schema.validate import decode_native
 
 
 class CustomSource(BaseSource):
-    """A user-defined source registered via the ``@source`` decorator.
+    """A user-defined source registered via ``@source()``: the factory returns typed rows."""
 
-    ``read_raw`` is supplied by the user factory rather than a built-in connector: a native
-    factory returns a ``pw.Table``; a compact factory returns a ``(raw_table, post_transform)``
-    tuple, which streamdaq sniffs, converts to native form and post-transforms.
-    """
-
-    reserved_param_keys: ClassVar[tuple[str, ...]] = (
-        *BaseSource.reserved_param_keys,
-        "data_format",
-    )
-
-    def __init__(self, factory: Callable[..., Any], params: dict) -> None:
+    def __init__(self, factory: Callable[..., Any], params: dict, name: str) -> None:
+        # Set on the instance, before the params are checked, so errors name the source; on the
+        # class it would register `CustomSource` itself as an input type
+        self.source_type = name
         super().__init__(params)
         self.factory = factory
 
-    def read_raw(
-        self, schema=None, data_format=None
-    ) -> pw.Table | tuple[pw.Table, Callable[[pw.Table], pw.Table]]:
+    def read_typed(self, schema: type[pw.Schema] | None = None) -> pw.Table:
+        return self._read()
+
+    def _read(self) -> pw.Table:
         result = self.factory(**self.connector_params)
-        if self.data_type == DataFormat.NATIVE:
-            if not isinstance(result, pw.Table):
-                raise TypeError(
-                    f"A native custom source must return a `pw.Table`, got {type(result).__name__}."
-                )
-        elif not (isinstance(result, tuple) and len(result) == 2 and callable(result[1])):
+        if not isinstance(result, pw.Table):
             raise TypeError(
-                "A compact custom source must return a `(pw.Table, post_transform)` tuple."
+                f"A custom source must return a `pw.Table`, got {type(result).__name__}."
             )
         return result
 
 
-def build_custom_input(factory: Callable[..., Any], data_format: str) -> Callable[[dict], Any]:
+class UntypedCustomSource(CustomSource):
+    """A user-defined source registered via ``@source(parse=True)``: the factory returns the
+    incoming messages in a ``data`` column, so streamdaq can infer, parse and monitor them.
+    """
+
+    def read_untyped(self) -> pw.Table:
+        return self._read()
+
+    def read_typed(self, schema: type[pw.Schema] | None = None) -> pw.Table:
+        # Pathway can't parse a table that already exists, so each message is parsed here
+        if self.contract is None:
+            raise ValueError("An untyped custom source needs a 'schema', or its schema inferred.")
+        return self._read_decoded(_decode_native)
+
+
+def _decode_native(data: str | bytes) -> list[dict]:
+    record, found = decode_native(data)
+    if record is None:
+        raise ValueError(found[0]["kind"])
+    return [record]
+
+
+def build_custom_input(
+    factory: Callable[..., Any], parse: bool, name: str
+) -> Callable[[dict], Any]:
     """Builds the param-taking source factory that the engine invokes for a custom source."""
+    source_class = UntypedCustomSource if parse else CustomSource
 
     def build(params: dict[str, Any]) -> CustomSource:
-        # The decorator fixes what the factory returns, so its format wins over the params
-        return CustomSource(factory, {**params, "data_type": data_format})
+        return source_class(factory, params, name)
 
     return build

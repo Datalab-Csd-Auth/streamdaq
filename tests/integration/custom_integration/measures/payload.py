@@ -1,5 +1,7 @@
 """Builds the ``bulk_create`` payload for the custom-measure integration suite."""
 
+from utils import required_fields
+
 from custom_integration.stream_native import MEASUREMENT, STATUS, TIME
 
 _MODULE = "custom_integration.stream_native"
@@ -18,11 +20,13 @@ def build_request_payload(output_filename: str) -> list[dict]:
                     "module": _MODULE,
                     "class_name": _CLASS,
                     "data_type": "native",
-                    "schema": {
-                        TIME: "int",
-                        MEASUREMENT: "float",
-                        STATUS: "str",
-                    },
+                    "schema": required_fields(
+                        {
+                            TIME: "int",
+                            MEASUREMENT: "float",
+                            STATUS: "str",
+                        }
+                    ),
                 },
             },
             "output": {"type": "jsonlines", "params": {"filename": output_filename}},

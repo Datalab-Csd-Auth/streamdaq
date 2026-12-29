@@ -48,6 +48,7 @@ def serve(session: Session, host: str, port: int, **kwargs) -> None:
         thread = server.start_in_thread()
         while thread.is_alive():
             thread.join(_SERVER_SUPERVISE_INTERVAL_SECONDS)
+            session.apply_evolutions()
     except KeyboardInterrupt:
         # Let uvicorn run its lifespan shutdown, which tears the session down via on_shutdown
         server.should_exit = True

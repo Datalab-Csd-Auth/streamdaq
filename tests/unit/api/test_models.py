@@ -2,6 +2,7 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from streamdaq.api.engine import build_task
 from streamdaq.api.models import (
     InactivityDetectionParams,
     InputConfig,
@@ -14,6 +15,7 @@ from streamdaq.api.models import (
     WindowConfig,
 )
 from streamdaq.custom import assessment
+from streamdaq.schema import SchemaCheck
 
 
 def test_measure_config_valid():
@@ -228,7 +230,10 @@ class TestTaskConfigStartabilityValidation:
                 )
             )
         assert exc_info.value.status_code == 422
-        assert "At least one instant check or window check is required." in exc_info.value.detail
+        assert (
+            "At least one instant check, window check or schema check is required."
+            in exc_info.value.detail
+        )
 
     def test_window_config_with_empty_checks_counts_as_no_checks(self):
         with pytest.raises(HTTPException) as exc_info:
@@ -239,7 +244,39 @@ class TestTaskConfigStartabilityValidation:
                 )
             )
         assert exc_info.value.status_code == 422
-        assert "At least one instant check or window check is required." in exc_info.value.detail
+        assert (
+            "At least one instant check, window check or schema check is required."
+            in exc_info.value.detail
+        )
+
+
+class TestTaskConfigSchemaCheck:
+    def _config_kwargs(self, **overrides) -> dict:
+        schema = {"t": {"type": "float", "required": True, "nullable": False}}
+        base = dict(
+            name="t",
+            input=InputConfig(type="jsonlines", params={"path": "/tmp/x.jsonl", "schema": schema}),
+            output=OutputConfig(type="jsonlines", params={"filename": "o.jsonl"}),
+        )
+        base.update(overrides)
+        return base
+
+    def test_a_schema_check_alone_is_a_valid_task(self):
+        config = TaskConfig(**self._config_kwargs(schema_check={}))
+        assert config.schema_check == SchemaCheck()
+
+    def test_it_reaches_the_task(self):
+        config = TaskConfig(
+            **self._config_kwargs(
+                schema_check={"on_violations": {"on_missing": {"alert": {"how_many": 3}}}}
+            )
+        )
+        task = build_task(config)
+        assert task.schema_check.on_violations.on_missing.alert.how_many == 3
+
+    def test_an_unknown_key_is_rejected(self):
+        with pytest.raises(ValidationError):
+            TaskConfig(**self._config_kwargs(schema_check={"on_violatons": {}}))
 
 
 class TestInactivityDetectionParams:

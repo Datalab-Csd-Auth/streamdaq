@@ -70,6 +70,14 @@ def find_a_free_port() -> int:
         return sock.getsockname()[1]
 
 
+def required_fields(types: dict[str, str]) -> dict[str, dict]:
+    """The payload `schema` of fields that are all required and never null."""
+    return {
+        name: {"type": field_type, "required": True, "nullable": False}
+        for name, field_type in types.items()
+    }
+
+
 def http_post_json(url: str, body: list) -> tuple[int, str]:
     request = urllib.request.Request(
         url,

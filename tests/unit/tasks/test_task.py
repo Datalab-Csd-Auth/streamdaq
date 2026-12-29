@@ -1,5 +1,6 @@
 import json
 import multiprocessing
+import queue
 from unittest.mock import MagicMock, patch
 
 import dill
@@ -12,11 +13,16 @@ from streamdaq.api.engine import build_task
 from streamdaq.api.models import TaskConfig
 from streamdaq.checks import InRange
 from streamdaq.checks.window.base import WindowDataQualityCheck
+from streamdaq.io.sources import JsonlinesSource, ParquetSource
 from streamdaq.measures import Mean, MissingCount
 from streamdaq.measures.registry import MEASURE_REGISTRY
 from streamdaq.orchestration.utils import load_additional_files
+from streamdaq.schema import SchemaCheck
+from streamdaq.schema.evolution import Evolver
 from streamdaq.tasks.base import Task, _run_task_in_worker
+from streamdaq.tasks.task_output import TaskOutput
 
+_INT_FIELD = {"type": "int", "required": True, "nullable": False}
 _MEASURE_NAME = "_SpawnSum"
 _CHECK_NAME = "wc_spawn_sum"
 _WORKER_JOIN_TIMEOUT_SECONDS = 30
@@ -388,7 +394,8 @@ class TestImplicitChecks:
         ]
         path = tmp_path / "in.jsonl"
         path.write_text("".join(json.dumps(record) + "\n" for record in records))
-        schema = {"ts": "int", "plant": "str", "a": "int", "b": "int"}
+        text = {**_INT_FIELD, "type": "str"}
+        schema = {"ts": _INT_FIELD, "plant": text, "a": _INT_FIELD, "b": _INT_FIELD}
         mean = {"type": "Mean", "params": {"column": "@numeric"}}
         config = TaskConfig(
             name="t",
@@ -431,3 +438,167 @@ class TestImplicitChecks:
         instant, window = self._run(tmp_path, task)
         assert [set(row) for row in instant] == [{"ts", "a", "b", "ok_a"}] * 2
         assert window == [{"mean_a": 5.0, "missing_a": 0, "missing_b": 1}]
+
+
+class TestSchemaCheck:
+    """A `SchemaCheck` sends valid records to the checks and alerts to `*_schema_alerts`."""
+
+    _SCHEMA = {"t": {"type": "float", "required": True, "nullable": False}}
+
+    def _source(self, tmp_path, lines: list[str]):
+        path = tmp_path / "in.jsonl"
+        path.write_text("\n".join(lines) + "\n")
+        return JsonlinesSource({"path": str(path), "mode": "static", "schema": self._SCHEMA})
+
+    def test_add_checks_keeps_the_schema_check(self, tmp_path):
+        check = SchemaCheck()
+        task = Task(input=self._source(tmp_path, []), output=print).add_checks(check)
+        assert task.schema_check is check
+
+    def test_a_task_has_at_most_one(self, tmp_path):
+        task = Task(input=self._source(tmp_path, []), output=print).add_checks(SchemaCheck())
+        with pytest.raises(ValueError, match="at most one SchemaCheck"):
+            task.add_checks(SchemaCheck())
+
+    def test_an_input_that_cannot_read_raw_messages_is_rejected(self, tmp_path):
+
+        with pytest.raises(ValueError, match="reads raw messages"):
+            Task(input=ParquetSource({"path": "x"}), output=print).add_checks(SchemaCheck())
+        # Built directly, as the API does, it's checked too
+        with pytest.raises(ValueError, match="reads raw messages"):
+            Task(input=lambda: None, output=print, schema_check=SchemaCheck())
+
+    def test_alerts_are_written_next_to_the_results(self, tmp_path):
+
+        task = Task(
+            name="t",
+            input=self._source(tmp_path, ['{"t": 1.0}', '{"t": "hot"}']),
+            output=pw.io.jsonlines.write,
+            output_kwargs={"filename": str(tmp_path / "q.jsonl")},
+        ).add_checks(InRange(name="t_ok", column="t", low=0, high=5), SchemaCheck())
+        task._pw_task_worker_function()
+
+        results = [json.loads(line) for line in (tmp_path / "q.jsonl").read_text().splitlines()]
+        alerts = [
+            json.loads(line)
+            for line in (tmp_path / "q_schema_alerts.jsonl").read_text().splitlines()
+        ]
+        assert [(row["t"], row["t_ok"]) for row in results] == [(1.0, True)]
+        assert [alert["issues"][0]["kind"] for alert in alerts] == ["type_mismatch"]
+        assert alerts[0]["_streamdaq_metadata"] == {
+            "task_name": "t",
+            "task_version": 1,
+            "contract_version": 1,
+        }
+
+    def test_task_output_sends_alerts_to_meta_stream_and_errors_only(self, tmp_path):
+        written = {}
+
+        def write(table, filename):
+            written[filename] = table
+
+        output = TaskOutput(
+            meta_stream=write,
+            meta_stream_kwargs={"filename": "meta.jsonl"},
+            errors_only=write,
+            errors_only_kwargs={"filename": "errors.jsonl"},
+            valid_only=write,
+            valid_only_kwargs={"filename": "valid.jsonl"},
+        )
+        task = Task(input=self._source(tmp_path, ['{"t": 1.0}']), output=output)
+        task.add_checks(SchemaCheck())
+        task._pw_task_worker_function()
+        assert {"meta_schema_alerts.jsonl", "errors_schema_alerts.jsonl"} <= set(written)
+        assert "valid_schema_alerts.jsonl" not in written
+
+
+class TestSchemaInference:
+    """`_start_pw_process` infers the input's schema before spawning the worker."""
+
+    def test_the_contract_is_inferred_before_the_worker_starts(self):
+        source = JsonlinesSource({"path": "x", "infer_schema": {"sample_size": 5}})
+        task = Task(input=source, output=print, files_path="user_files")
+        with (
+            patch("streamdaq.tasks.base.sample_records", return_value=[{"a": 1}]) as sample,
+            patch("streamdaq.tasks.base.multiprocessing.Process"),
+        ):
+            task._start_pw_process()
+        sample.assert_called_once_with(
+            source, sample_size=5, timeout_seconds=20, files_path="user_files"
+        )
+        assert list(source.contract.fields) == ["a"]
+
+    def test_a_declared_schema_is_not_inferred(self):
+        source = JsonlinesSource({"path": "x", "schema": {"a": _INT_FIELD}})
+        task = Task(input=source, output=print)
+        with (
+            patch("streamdaq.tasks.base.sample_records") as sample,
+            patch("streamdaq.tasks.base.multiprocessing.Process"),
+        ):
+            task._start_pw_process()
+        sample.assert_not_called()
+
+
+class TestSchemaEvolution:
+    """The worker reports an evolved contract on the queue it was started with."""
+
+    _EVOLVE = {"after_n": 2, "policies": [{}]}
+
+    def _task(self, tmp_path, lines: list[str], kind: str) -> Task:
+        path = tmp_path / "in.jsonl"
+        path.write_text("\n".join(lines) + "\n")
+        schema = {"ts": _INT_FIELD, "t": _INT_FIELD, "extra": _INT_FIELD}
+        return Task(
+            name="t",
+            input=JsonlinesSource({"path": str(path), "mode": "static", "schema": schema}),
+            output=pw.io.jsonlines.write,
+            output_kwargs={"filename": str(tmp_path / "q.jsonl")},
+        ).add_checks(
+            InRange(name="t_ok", column="t", low=0, high=5),
+            SchemaCheck(on_violations={f"on_{kind}": {"evolve": self._EVOLVE}}),
+        )
+
+    @pytest.mark.parametrize("evolves", [True, False])
+    def test_only_an_evolving_check_gets_a_queue(self, tmp_path, evolves):
+        task = self._task(tmp_path, [], "missing")
+        if not evolves:
+            task.schema_check = SchemaCheck()
+        with patch("streamdaq.tasks.base.multiprocessing.Process") as process:
+            task._start_pw_process()
+        assert (task._evolutions is not None) is evolves
+        assert process.call_args.kwargs["args"][-1] is task._evolutions
+
+    def test_the_contract_crosses_the_process_boundary(self, tmp_path):
+        lines = ['{"ts": 1, "t": 1, "extra": 1, "new": 1}'] * 2
+        ctx = multiprocessing.get_context("spawn")
+        evolutions = ctx.Queue()
+        payload = dill.dumps(self._task(tmp_path, lines, "unexpected"))
+        process = ctx.Process(target=_run_task_in_worker, args=(None, payload, evolutions))
+        process.start()
+        try:
+            evolved = evolutions.get(timeout=60)
+        finally:
+            process.join(60)
+        assert process.exitcode == 0
+        assert (evolved.version, list(evolved.fields)) == (2, ["ts", "t", "extra", "new"])
+
+    @pytest.mark.parametrize(
+        "line, evolves", [('{"ts": 1, "t": 1}', True), ('{"ts": 1, "extra": 1}', False)]
+    )
+    def test_a_column_a_check_uses_is_not_dropped(self, tmp_path, line, evolves):
+        task = self._task(tmp_path, [line] * 2, "missing")
+        task._evolutions = queue.Queue()
+        task._pw_task_worker_function()
+        assert task._evolutions.empty() is not evolves
+
+    @pytest.mark.parametrize("column", ["windowby_column", "groupby_column"])
+    def test_the_window_and_group_columns_are_not_dropped(self, tmp_path, column):
+        task = self._task(tmp_path, [], "missing")
+        setattr(task, column, "extra")
+        task._evolutions = queue.Queue()
+        with patch("streamdaq.tasks.base.monitor", side_effect=StopIteration) as monitor:
+            with pytest.raises(StopIteration):
+                task._pw_task_worker_function()
+        source, check, on_evolve, column_users = monitor.call_args.args
+        evolver = Evolver(check, source.contract, column_users)
+        assert {"t", "extra"} <= evolver.protected_columns

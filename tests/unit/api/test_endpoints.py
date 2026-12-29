@@ -1,7 +1,9 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from streamdaq.api.models import TaskConfig, TaskMetadata
 from streamdaq.api.routes import get_session
+from streamdaq.schema.base import SchemaContract
 from unit.api.conftest import app, make_mock_session, test_session
 
 client = TestClient(app)
@@ -123,3 +125,33 @@ def test_create_task_valid():
     # Each new task name is dispatched to register_task (persistence + spawn live there)
     registered_names = [call.args[0].name for call in mock_session.register_task.call_args_list]
     assert registered_names == ["Window Only", "Instant Only", "Window and Instant"]
+
+
+def test_delete_task_removes_everything_stored_for_it():
+    config = TaskConfig(
+        name="gone",
+        input={"type": "jsonlines", "params": {"path": "x"}},
+        output={"type": "jsonlines", "params": {"filename": "out.jsonl"}},
+        schema_check={},
+    )
+    stores = {
+        test_session.get_tasks_store: config,
+        test_session.get_metadata_store: TaskMetadata(version=1),
+        test_session.get_contracts_store: SchemaContract(fields={}),
+    }
+    for get_store, value in stores.items():
+        get_store()["gone"] = value
+
+    assert client.delete("/api/v1/tasks/gone").status_code == 204
+    assert [name for name in stores if "gone" in name()] == []
+
+
+def test_delete_an_unknown_task_is_not_found():
+    assert client.delete("/api/v1/tasks/unknown").status_code == 404
+
+
+def test_config_options_list_what_a_schema_policy_accepts():
+    options = client.get("/api/v1/config/options").json()
+    assert options["policy_conditions"] == ["expected", "field", "observed"]
+    assert options["policy_types"] == ["bool", "float", "int", "json", "null", "str"]
+    assert options["policy_groups"] == ["any", "numeric", "scalar"]

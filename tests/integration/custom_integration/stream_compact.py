@@ -7,6 +7,8 @@ epoch-ms timestamps, so the small offsets of the native stream are shifted onto 
 Rows are emitted out of time order within each window to exercise ``sort_by_column="time"``.
 """
 
+import json
+
 import pathway as pw
 
 _TIME_BASE = 1_700_000_000_000
@@ -36,4 +38,4 @@ class FiniteCompactEVBStream(pw.io.python.ConnectorSubject):
                 "fields": ["time", "measurement"],
                 "values": [[_TIME_BASE + time_offset, measurement]],
             }
-            self.next(measurements=[message])
+            self.next(data=json.dumps({"measurements": [message]}))

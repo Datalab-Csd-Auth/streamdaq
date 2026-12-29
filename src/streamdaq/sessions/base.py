@@ -2,6 +2,7 @@ import os
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
+from queue import Empty
 from typing import Self
 
 import lmdb
@@ -9,9 +10,14 @@ import lmdb
 from streamdaq.api.engine import build_task
 from streamdaq.api.models import TaskConfig, TaskMetadata, TaskStatus
 from streamdaq.api.utils import SWAP_KILL_TIMEOUT_SECONDS
+from streamdaq.io.sources import BaseSource
+from streamdaq.logging.utils import get_logger
+from streamdaq.schema.base import SchemaContract
 from streamdaq.storage.codecs.pydantic_codec import PydanticCodec
 from streamdaq.storage.namespace_store import NamespaceStore
 from streamdaq.tasks.base import Task
+
+logger = get_logger(__name__)
 
 
 @dataclass
@@ -78,16 +84,20 @@ class Session:
                 continue
             version = metadata_store[name].version if name in metadata_store else 1
             try:
-                self.add_tasks(
-                    build_task(
-                        config,
-                        files_path=self.files_path,
-                        watermark_path=self._get_watermark_path(name),
-                        version=version,
-                    )
+                task = build_task(
+                    config,
+                    files_path=self.files_path,
+                    watermark_path=self._get_watermark_path(name),
+                    version=version,
                 )
+                # Resumes on the contract it ran with, so an evolution isn't lost
+                if isinstance(task.input, BaseSource):
+                    task.input.contract = (
+                        self.get_contracts_store().get(name) or task.input.contract
+                    )
+                self.add_tasks(task)
             except Exception as error:
-                print(f"⚠️  Skipping resume of task '{name}': {error}")
+                logger.warning("Skipping resume of task '%s': %s", name, error)
         return self
 
     def start(self) -> Self:
@@ -97,6 +107,37 @@ class Session:
                 task._start_pw_process()
         return self
 
+    def _start_task(self, task: Task, config: TaskConfig) -> None:
+        """Starts a configured task's worker, then stores the contract it started with."""
+        source = task.input
+        contracts_store = self.get_contracts_store()
+        # The stored contract, maybe an evolved one, holds until the task's input config changes
+        previous = self.get_tasks_store().get(task.name)
+        if isinstance(source, BaseSource) and previous and previous.input == config.input:
+            source.contract = contracts_store.get(task.name) or source.contract
+        task._start_pw_process()
+        # Stored after the start, which is where an inferred contract is set
+        if isinstance(source, BaseSource) and source.contract is not None:
+            contracts_store[task.name] = source.contract
+        elif task.name in contracts_store:
+            del contracts_store[task.name]
+
+    def apply_evolutions(self) -> None:
+        """Hot-swaps every task whose worker evolved its contract, onto the evolved contract."""
+        for name, task in list(self.tasks.items()):
+            if task._evolutions is None:
+                continue
+            try:
+                evolved = task._evolutions.get_nowait()
+            except Empty:
+                continue
+            # Stored first: the new worker starts on the stored contract, and so does a restart
+            self.get_contracts_store()[name] = evolved
+            try:
+                self.hotswap_task(self.get_tasks_store()[name])
+            except Exception as error:
+                logger.warning("Could not evolve task '%s': %s", name, error)
+
     def get_tasks_store(self) -> NamespaceStore:
         """The persistent store of task configurations owned by this session."""
         return NamespaceStore(self.db, "api_tasks", PydanticCodec(TaskConfig))
@@ -104,6 +145,10 @@ class Session:
     def get_metadata_store(self) -> NamespaceStore:
         """The persistent store of server-owned task metadata (version, start time)."""
         return NamespaceStore(self.db, "api_task_meta", PydanticCodec(TaskMetadata))
+
+    def get_contracts_store(self) -> NamespaceStore:
+        """The persistent store of each task's schema contract, declared or inferred."""
+        return NamespaceStore(self.db, "schema_contracts", PydanticCodec(SchemaContract))
 
     def _get_watermarks_root(self) -> Path:
         """The directory under which every task's watermark store lives."""
@@ -133,7 +178,7 @@ class Session:
             watermark_path=self._get_watermark_path(config.name),
             version=version,
         )
-        task._start_pw_process()
+        self._start_task(task, config)
 
         self.tasks[config.name] = task
         self.get_tasks_store()[config.name] = config
@@ -155,7 +200,7 @@ class Session:
             watermark_path=self._get_watermark_path(name),
             version=version,
         )
-        new_task._start_pw_process()
+        self._start_task(new_task, config)
 
         self.tasks[name] = new_task
         self.get_tasks_store()[name] = config
