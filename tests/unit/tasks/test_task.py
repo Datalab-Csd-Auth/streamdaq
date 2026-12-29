@@ -8,7 +8,11 @@ import pathway as pw
 import pytest
 from pathway.internals.parse_graph import G
 
+from streamdaq.api.engine import build_task
+from streamdaq.api.models import TaskConfig
+from streamdaq.checks import InRange
 from streamdaq.checks.window.base import WindowDataQualityCheck
+from streamdaq.measures import Mean, MissingCount
 from streamdaq.measures.registry import MEASURE_REGISTRY
 from streamdaq.orchestration.utils import load_additional_files
 from streamdaq.tasks.base import Task, _run_task_in_worker
@@ -357,3 +361,73 @@ class TestInactivityDetectionSetup:
         assert passed["allowed_inactivity_period"] == pw.Duration(seconds=5)
         assert passed["refresh_rate"] == pw.Duration(seconds=2)
         assert result is append_only_table.inactivity_detection.return_value
+
+
+class TestImplicitChecks:
+    """The worker expands implicit checks with the types of the table it reads."""
+
+    def _run(self, tmp_path, task: Task) -> tuple[list[dict], list[dict]]:
+        """The instant and the window results, without the columns every result has."""
+        task.output = pw.io.jsonlines.write
+        task.output_kwargs = {"filename": str(tmp_path / "q.jsonl")}
+        task.include_streamdaq_metadata = False
+        task.include_window_bounds = False
+        task._pw_task_worker_function()
+        results = []
+        for name in ("q.jsonl", "q_window.jsonl"):
+            rows = [json.loads(line) for line in (tmp_path / name).read_text().splitlines()]
+            results.append(
+                [{k: v for k, v in row.items() if k not in ("time", "diff")} for row in rows]
+            )
+        return tuple(results)
+
+    def test_an_api_task_gets_a_result_per_column(self, tmp_path):
+        records = [
+            {"ts": 1, "plant": "p", "a": 1, "b": 50},
+            {"ts": 2, "plant": "p", "a": 3, "b": 70},
+        ]
+        path = tmp_path / "in.jsonl"
+        path.write_text("".join(json.dumps(record) + "\n" for record in records))
+        schema = {"ts": "int", "plant": "str", "a": "int", "b": "int"}
+        mean = {"type": "Mean", "params": {"column": "@numeric"}}
+        config = TaskConfig(
+            name="t",
+            input={
+                "type": "jsonlines",
+                "params": {"path": str(path), "mode": "static", "schema": schema},
+            },
+            output={"type": "jsonlines", "params": {"filename": "unused"}},
+            instant_checks=[
+                {
+                    "name": "ok",
+                    "check_class": "InRange",
+                    "params": {"column": "@numeric", "low": 0, "high": 10},
+                }
+            ],
+            window_checks_config={
+                "windowby_column": "ts",
+                "groupby_column": "plant",
+                "window": {"type": "tumbling", "params": {"duration": 10}},
+                "checks": [{"name": "mean", "measure": mean, "must_be": ">= 10"}],
+            },
+        )
+        instant, window = self._run(tmp_path, build_task(config))
+        assert sorted(instant, key=lambda row: row["ts"]) == [
+            {**record, "ok_a": True, "ok_b": False} for record in records
+        ]
+        assert window == [{"plant": "p", "mean_a": False, "mean_b": True}]
+
+    def test_a_column_that_can_be_null_only_gets_the_checks_that_support_it(self, tmp_path):
+        def read() -> pw.Table:
+            schema = pw.schema_from_types(ts=int, a=int, b=int | None)
+            return pw.debug.table_from_rows(schema, [(1, 4, 6), (2, 6, None)])
+
+        task = Task(input=read, output=print, windowby_column="ts").add_checks(
+            InRange("ok", "@numeric", 0, 10),
+            WindowDataQualityCheck("mean", Mean("@numeric")),
+            WindowDataQualityCheck("missing", MissingCount("@numeric")),
+            window=pw.temporal.tumbling(duration=10),
+        )
+        instant, window = self._run(tmp_path, task)
+        assert [set(row) for row in instant] == [{"ts", "a", "b", "ok_a"}] * 2
+        assert window == [{"mean_a": 5.0, "missing_a": 0, "missing_b": 1}]
